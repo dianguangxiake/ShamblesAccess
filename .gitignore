@@ -1,0 +1,25 @@
+# Game & runtime binaries / assets
+/Shambles_Data/
+/BepInEx/
+/dotnet/
+/talk/
+/ShamblesAccess/Module/
+/ShamblesAccess/Worker/
+/ShamblesAccess/_ReleaseStage/
+/.repowise/
+
+*.dll
+*.exe
+*.zip
+*.pdb
+*.log
+*.bak
+*.exlix
+*.assets
+*.resS
+*.resource
+
+# Build & IDE outputs
+**/bin/
+**/obj/
+.vs/

@@ -1,0 +1,412 @@
+# Shambles 无障碍逆向与改造 — 跨对话增量账本 (REVERSE_NOTES.txt)
+# 用途：新对话开始时先读本文件，跳过全仓盲扫；每轮实质改码或实测后，同步更新[1]索引并在[2]末尾增量追加条目。
+# 编码：UTF-8 纯文本（禁止在此粘贴大段源码或整段反汇编转储；写“文件名+符号+行号/偏移+实测结果”即可）。
+
+======================================================================
+[1] 快速接续索引 (QUICK-RESUME INDEX) — 可按最新实态原地刷新
+======================================================================
+1. 目标程序与运行架构:
+   - 游戏: Shambles (Unity 2022.3.62, IL2CPP x64: GameAssembly.dll + Shambles_Data\il2cpp_data\Metadata\global-metadata.dat)
+   - 外挂加载: BepInEx + .doorstop_version + winhttp.dll + Host(ModSource\ShamblesAccess.Host\HostPlugin.cs / HotModuleLoader.cs / WorkerBridgeClient.cs)
+   - 热更模块: ModSource\ShamblesAccess.Module\ -> ShamblesAccess\Module\ShamblesAccess.Module.dll (游戏内按 F5 热重载)
+   - 语音通道: 原生独立 C# x64 语音服务 ModSource\ShamblesAccess.Worker\ -> ShamblesAccess\Worker\ShamblesAccess.Worker.exe (.NET Framework 4.7.2, 零外部运行库依赖, P/Invoke 直调 talk\x64\Release\Tolk.dll); 运行配置: ShamblesAccess\config.json (含 DebugMode), rules.json, strings.json; 调试日志: ShamblesAccess\debug.log (Shift+F12 开关并即时转储快照)
+
+2. 硬性红线 (RED LINES):
+   - [禁止] 严禁从终端直接启动 Shambles.exe（游戏由用户自行运行或通过启动器实测）。
+   - [本地化] 所有面向用户的 UI 朗读文本必须写入 ShamblesAccess\strings.json (UTF-8)，代码侧通过 GameLocale.Msg / FmtMsg / Nav / FmtNav 读取，严禁硬编码中文或英文 UI 文本。
+   - [发布白名单] ShamblesAccess\Export_Release_Package.ps1 只按白名单打包，AGENTS.md 与本文件 (REVERSE_NOTES.txt) 不会被误打入发布包。
+
+3. 高频命令 (CMD / PowerShell):
+   - 热更新编译: cmd /c "f:\game\Shambles\ShamblesAccess\Build_HotReload.bat"
+   - 打包发布包: cmd /c "f:\game\Shambles\ShamblesAccess\Export_Release_Package.bat"  -> ShamblesAccess\ShamblesAccess_Release.zip
+   - 启动前自检: cmd /c "f:\game\Shambles\启动Shambles无障碍版.bat --check"
+   - 离线反汇编工具(若需重建或直接运行): disasm.csproj (--no-build 针对 GameAssembly.dll + global-metadata.dat)
+
+4. 已验证源码地图 (ModSource\ShamblesAccess.Module\ — 按文件直接定位区间读取):
+   - ShamblesAccessModule.cs (790行): Initialize (ModDebugLog.Initialize L34, PostLayerFilters), OnUpdate (Shift+F12 切换调试日志与 DumpDebugSnapshot L131-145, TryHandleStoryOrShopHotkey / TryHandleMetaHotkey), ApplySafePatches(L197, 含 EquipmentPopupObject._SetButton_b__31_0/1/2 L289-291 与 MaintenanceEquipmentTreeHandler.RenewInfos L292 缓存失效钩子), Postfix_EquipmentAction/Postfix_EquipmentTreeRenewInfos(L643-652)
+   - FocusNavigator.cs (4987行):
+     * 主循环与焦点: SuppressNextActionEchoIfActivating(L120), UpdateMouseMoveTracker(L159), NotifyHoverObject(L276), RefreshItems(L355), DumpDebugSnapshot(L495), PickDefaultFocusIndex(L520 优先 AchievementShopItem), CanReuseItemsForTarget(L566, 稳定场景 IsStableListReuseScene L3048 复用 TTL=12000ms), ActivateCurrentCore(L860), IsStableListReuseScene(L3048)/InvalidateRuntimeDataCache(L3066), BeginRefreshCaches(L3102, 含 6000ms 跨刷新运行时 DAO 快照复用), GetCachedPlayerRawInfo(L3267)
+     * 词条/卡牌/装备: ParsePlainDescriptionText, FormatBuffListDescriptions, FormatKeywordToggleButtonLabel, FormatSkillDescription, DescribeCardData, FormatEquipmentStats, FormatEquipmentSlotDetail(L3988 带 _staticEquipSlotDetailCache), DescribeEquipmentData(L4008 带 _staticEquipDescCache)
+   - GenerationAndMaintenanceHandler.cs (4323行):
+     * 静态与单轮缓存: InvalidateStaticCaches(L143)/InvalidateEquipmentCache(L159 同步调 FocusNavigator.InvalidateRuntimeDataCache), BeginPrepRefreshPass/EndPrepRefreshPass, EnsurePortraitMetaCached(L3762), TryGetFastEquipmentContext(L3784, 基于 PlayerRawInfo+PlayerUnlockListDao 与 6000ms 缓存替代 GetPlayerInfo)
+     * 按页剪枝与装备节点: CollectGenerationAndMaintenanceControls(L584 按场景与 PrepSurface 剪枝，EquipmentTree 下仅采 CollectEquipmentTreeNodes L1290), CollectPassiveSkillNodes(L1112 先滤可见节点再查 GetUnlockedSkillIds), CollectEquipmentTreeNodes(L1290 单次扫描 EquipmentObject), CollectMaintenanceCurrentEquipmentSlots(L1393 优先 PlayerRawInfo.equipedEquipment), JumpOrReportEquipmentTree(L2765)/JumpOrReportEquipOverview(L2887), DescribeEquipmentLockReasonCore(L4166), GetDisabledEquipmentPopupDetail(L4258)
+   - BattleHandler.cs (1860行):
+     * InvalidateStaticCaches(L23 _characterBaseNameCache), FilterBattleFocusEntries(L182), TryHandleBattleHotkey(D/G/I/O/K/E/T/V)
+     * CollectBattleControls(L611, _handOnlyBattleView 仅标记 coveredGoIds 跳过冗余格式化), CollectHandCards, CollectActiveSkill, CollectLivingEnemies(L984), CollectBattleEquipmentButtons, CollectTurnEndButton, CollectBattlePopupInspectables, CollectActiveBattleCurses, DescribeBattleCard(L1612 手牌直接前置卡牌名), BuildEnemyDisplayNameMap(L1681 O(N)同名编号)
+   - MetaMenusAndMapHandler.cs (2789行):
+     * InvalidateStaticCaches, OnUpdate, OnAreaPopupOpened(L183 抑制激活动作重复朗读并记POPUP日志), OnAchievementShopRefreshed, HasActiveDlcPurchasePopup, HasGlobalOrCommonOverlayBlocker, HasBlockingMetaPopup, DetectMetaSceneSurface, TryHandleMetaHotkey, FilterMetaFocusEntries, CollectMetaAndMapControls, GatherAllAreaNodes(L629), ShouldCollectAreaNode(L666 跳过zoom隐藏判据改为真实可见/解锁与interactable判据), IsAreaNodeNavigable(L699), ComputeAreaSortOrder(L730 固定SortGroup=0稳定排序), ActivateAreaNode(L746 自动切换缩放级别并触发点击), DumpAreaNodesDebug(L771), CollectAreaNodes(L787), TrySwitchAchievementCategory, EvaluateAchievementItemObject, EvaluateAchievementAssistAbility, EvaluateStartingEquipmentShopButton, CollectAchievementShopItems(L1461 商品 sortGroup=0 连续成组、AchievementShopEric sortGroup=2 sortOrder=10 后置防插队), CollectDlcShopItems, BuildAchievementShopSummary, NormalizeAchievementAlertText, CleanShopBulletLines, BuildAchievementShopPopupBody, CollectAchievementEquipmentPopupInspectables
+   - StoryAndExplorationHandler.cs (1887行): HasGlobalOverlayBlocker(L396, 改用IsTutorialOverlayActive/IsTrailerOverlayActive), DetectStorySurface(L459), TryHandleStoryOrShopHotkey(L543, 含F分类过滤: InsideAreaShop/DeleteCardPopup/ExplorationMain), FilterStoryOrShopFocusEntries(L592, 含TryResolveShopItemKind过滤卡牌/装备与空分类占位), GetShopPlayerGold(L805), TryResolveShopItemKind(L852)/IsNonEmptyShopCard/IsNonEmptyShopEquipment/GetShopItemShortName(L887)/ComputeShopCounts(L930), OnShopInitialized/OnShopExit/OnDeleteCardPopupInitialized/OnEncounterInitialized, CollectExplorationControls(追踪_exploreDeckCardIds)
+   - SceneAndPopupMonitor.cs (896行): OnPopupOpened, ResolvePopupHint(L305)/MatchPopupHint(L310 先匹配直属/激活子级后兜底非激活子级), ReadFullCurrentScreen(L421 优先分派InsideAreaShop摘要)/ReadScreenPromptTextsOnly(L469), AppendDistinctTextLines(L705 接入缺分提示归一化)/CollectPopupTexts(L720 接入GenerationPortraitPopup与AchievementShop详情弹窗结构化摘要)/AppendCollapsedPopupBuffDescriptions(L742), CollectVisibleNonButtonTexts, PollDlcShopModals
+   - TutorialAndOverlayHandler.cs (598行): OnUpdate(无引导时250ms节流+Hook唤醒), IsTutorialOverlayActive(L421)/IsTrailerOverlayActive(L423)/FindActiveTutorial(L425), CollectOverlayControls, CollectTutorialControls, CollectEventHintControls, CollectTrailerControls
+   - 宿主与语音桥接 (ModSource\ShamblesAccess.Host\ & ModSource\ShamblesAccess.Worker\):
+     * ShamblesAccess.Host: HostPlugin.cs (75行), HostConfig.cs (42行, WorkerExeRelPath 默认 Worker\ShamblesAccess.Worker.exe + 可选旧脚本兜底), WorkerBridgeClient.cs (210行, TryAutoLaunchWorker L69 / LaunchWorkerProcess L109)
+     * ShamblesAccess.Worker: WorkerPaths.cs (116行), WorkerLogger.cs (49行), RulesStore.cs (138行), TolkDriver.cs (234行, STA 线程 + SetDllDirectory/LoadLibrary 加载 Tolk.dll), Program.cs (451行, Mutex 单实例 + TcpListener + ParentPidWatchdog)
+   - 基础工具: ModDebugLog.cs (109行, Initialize L18 / Toggle L32 / Write L45, 输出至 ShamblesAccess\debug.log 并同步 IModHost.LogInfo), GameLocale.cs (443行, CardTypeName / CardStatTypeName / EquipmentPartName / DifficultySummaryDescription / DifficultyRuleDescription / LoadExternalStrings清静态缓存), RichTextCleaner.cs (86行, ResolvePlayerName L30 改用 GetPlayerRawInfo), Il2CppNullableHelper.cs (75行)
+
+5. 已验证关键原生机理 (GameAssembly.dll):
+   - 角色整备-装备购买/穿脱: 切入 EquipmentPlate (MaintenanceCurrentEquipmentButton / equip_slot) -> 打开 EquipmentTreeLayer (EquipmentObject) -> 回车打开 EquipmentPopupObject.SetButton @ 0x1804C1860（用金币 Gold 购买后再装备/卸下；锁定或金币不足会设 alarmText/equipButtonText 且 equipButton.interactable=false）。
+   - 角色整备-主动技能解锁/装备: SkillNodeObject.CreateSkillPopup @ 0x1804F0F80 -> SkillPopupObject.SetButton @ 0x1804F1D20（需 1 点可用培养点解锁后再装备/卸下；点数不足或前置未解锁时设 alarmText 且 skillActivationButton.interactable=false）；PassiveSkillNodeObject 为回车直接解锁。
+   - 主菜单-成就商店购买: AchievementItemObject -> 弹出 AchievementShopEquipmentPopup (0x18053B600) / AchievementShopSkillPopup (0x18031BD10) / AchievementShopPortraitPopup / AchievementShopStarterPackPopup（消耗成就点，使用 alertText + purchaseButton）。
+   - 弹窗统一关闭: PopupClose（继承 CloseAnimationPopup，走 GameManager.PushPopup/PopPopup）支持 Esc 与关闭按钮关闭。
+   - 卡组整备背包/出战移卡: DragDropList_Bar.AddCard @ 0x1804BB030 恒返回 false，DragDropList_Card.AddCard @ 0x1804BD250 仅同Index合堆返回 true；原生右键移卡走 DragDropList_Card.ElementClickEvent @ 0x1804BE440（<50 上限，Instantiate 克隆+弹 temporaryIDList[0]+TransformToBar->deckList.ElementAddEvent）与 DragDropList_Bar.ElementClickEvent @ 0x1804BC300（>15 下限，BarToCardEffect->bagList.ElementAddEvent），两者 ElementAddEvent 触发 PlayerCardListDao.UpdateCardData 与 Align，且须手动补调 DeckManager.RefreshCount()。
+   - 扩展包购买 (DlcShop / level11): DlcShopItemObject 根为 0x0 RectTransform，点击矩形在子级 TextPanel/ItemButton；DlcShopItemPanel.ProductNameText 在 scene 中为 act=False；TermsPanel(DownloadPanelImage) 与 DlcShopNationalChangeSetter.agreePanel(AgreePanelImage) 位于 PopupCanvas 下（无 PopupObject 且非 ItemPanel 子级）；DlcShopItemSmallObject 无 Button；DlcShopBellaText.Start 与 SetRandomText 共用地址 0x180450030；DlcShopManager.PurchaseProductOnSteam @ 0x1804537B0 调 SteamWorksProductManager.<PurchaseProduct>d__6.MoveNext @ 0x1804C5620 检查 BIsDlcInstalled 并拉起 Steam 覆盖层。
+   - 新探险与地下序章跳过判定: CheckData..ctor @ 0x180326910 设 isFirstPlay(+0x13)=1；NewGame.StartNewGame @ 0x18051D7A0 仅删 DB(1)+Json(2) 而保留 Json(1) CheckData；首次从地下 Map2(B4F 2..B1F 8) 抵达地上 Map1(掩体 10) 时 SelectionController.AddMapData @ 0x180495540 将 CheckData+0x13 永久清 0 并写回；此后 StartGame.<Start>b__3_0 @ 0x180485C60 见 isFirstPlay==0 直接设为 Map1/Area10 并进入 AreaSelection(3)，跳过开场预告(Scene 9)与地下地堡；已触发的 UI 指引标记存于 CheckData.tutorialData(+0x20)。
+   - 角色改名弹窗与 GameManager 全局 Return/C/Esc 冲突 (level2 Generation):
+     * `NameInputPopup` 挂在常驻启用的 `Name Input Button` (`activeSelf==true`), 并通过 `NameInputPopup.Start` (`0x1804841BF`) 写入静态字段 `GameManager.currentNameInputPopup`; `GameManager.Update` (`0x1804E4EC0`) 每帧遇 `KeyCode.Return` 且 `currentNameInputPopup.gameObject.activeSelf` 时无条件调用 `confirmButton.onClick.Invoke()` (`_InitializeButtons_b__14_2`), 同时在输入期间触发 `KeyCode.C` 打开角色栏、`Esc`/`Backspace` 触发关窗/返回；且 `NameInputPopup.InputName` 仅在角色初始化/换立绘时调用（导致新冒险不断播报“已确认名字：马修”）。
+     * `NameInputPopup/Name Input Popup/NameCloseButton` 为子级 0 `PopupClose` 全屏遮罩关闭按钮。
+   - 区域内部商店 (`InsideAreaShopController` / `level4`) 与 SQLite 读取器泄漏:
+     * `InsideAreaShopController` 挂在 `ShopPopupCanvas`, 子对象 `ShopPopup` 打开时从 `localScale=(0,0,0)` 做 `0.3s` DOTween 缩放 (`_Start_b__29_3`)；点击商品绑定 `InsideAreaShopItemObject._Start_b__23_0`（枚举字段为 `itemTypeEnum`, 而 `itemType` 是 `TMP_Text`），点击购买绑定 `InsideAreaShopController._Start_b__29_0`（更新 `is_purchased`、`purchasedItemList` 并清空 `currentItem`），点击结束绑定 `_Start_b__29_1`（置不可交互、调 `PurchaseItem()` 并缩放至 0 关闭）。
+     * `SQLiteManager.SelectQuery @ 0x1804ED790` 每次查询将 `ExlixDataReader` 滞留于 `SQLiteManager.readerList` 直至切场景清理，高频调用 `PlayerInfoDao.GetPlayerInfo()` / `SkillDao.GetPassiveSkill` / `PlayerUnlockListDao` 会引发 O(N^2) 累积卡顿（曾致商店刷焦达 `1.64s -> 8.89s`）。
+
+   - 角色整备分页切换与技能/装备前置真相:
+     * `LayerSwitcher.DragLayerOnTop @ 0x1804E6B80` 置 `buttons[target].interactable = false`、`buttons[other].interactable = true`；`Maintenance` 中 `MaintenanceMainLayer` 挂于常驻父对象 `Layers`，需优先以 `ls.currentLayer`/`ls.layers[ls.currentLayer]`（及 `!IsHiddenBehindLayerSwitcher(startButton)`）判页而非 `main.gameObject.activeInHierarchy`。
+     * `Maintenance` 与 `Generation` (`3)Skill Plate`) 均为单一 `SkillTree` 同屏容纳 `PassiveSkillNodeObject`（ID `>= 10000`）与 `SkillNodeObject`（ID `< 10000`, root `0`），无 `SwitchLayer` 按钮，两者共用 `PlayerUnlockListDao.GetEveryUnlockedSkillHashSet(1)` 并可互为 `adjacentNodeList` 前置。
+     * `NodeGraph<T>.isLocked (+0x50)` 为成就商店购买锁 (`!purchasedHashSet.Contains(id)`)；基础节点前置在 `SkillPopupObject.SetButton` 核对 `adjacentNodeList.Contains(0) || ContainsListToHash(..., unlockedSkillHashSet)`，在 `EquipmentPopupObject.SetButton` 核对 `!DedicatedEquipmentEquipped()` (`portrait.dedicatedEquipmentIndex / 100 == (int)partEnum`) 与 `(parentIndexList.Count == 0 && eq.cost > 0) || unlockedEquipmentList.Intersect(parentIndexList).Any()`（OR 任意前置满足即可解锁）。
+
+   - 区域地图探索 (`AreaSelection` / `level3`) 节点显隐与焦点磁吸机理:
+     * `AreaNode.OnFadeStatusChange @ 0x180541D20`: `SUB_NODE`(1) 在非 `ZOOM_4`(3) 时 `SetActive(false)` 隐藏，`MAIN_NODE`(0) 在 `ZOOM_4`(3) 时 `SetActive(false)` 隐藏；仅使用 `FindObjectsOfType<AreaNode>()`（默认忽略非激活）及 `activeInHierarchy` 会漏掉另一缩放层级的可探索地点。
+     * `AreaNode.<Awake>b__0 @ 0x18054E7F0` & `AreaSelectionPopup.Init @ 0x180546520`: 点击 `selectAreaButton.onClick` 会直接创建区域弹窗并调用 `TraceTargetNode`，即使节点当前处于缩放隐藏状态也能安全打开（或由 `AreaSelectionController.ChangeZoomLevel` 先切至对应缩放层级）。
+     * `AreaSelectionNodeMagnetController.FixedUpdate @ 0x1805455B0 -> MagnetAreaNode @ 0x180545610`: 松开鼠标左键时每物理帧吸附移动 `movingTargetRectTransform`；叠加 `ScrollRect` 滚动会使静止鼠标下的其他地点触发 `Selectable.OnPointerEnter -> NotifyHovered` 抢走 `_index` 并打断为无编号重报。
+
+6. 当前最新状态与待测勾子 (NEXT / PENDING):
+   - 代码与发布包已就绪（2026-11-16 `v1.0.0` 编译 0 警告 0 错误；免 Python 原生服务 `ShamblesAccess.Worker.exe` 就绪；`--check` 与导出校验通过）。
+   - 版本号已升至 `1.0.0`（`ShamblesAccess.Module.csproj`），并完成中转站/整备 (`Maintenance` / `EquipmentTree`) 及商店 (`InsideAreaShop`) 购买装备卡顿深度优化：消除 `PlayerInfoDao.GetPlayerInfo()` 多表查询与 `ExlixDataReader` 泄漏、按场景/页签剪枝后台节点、增加静态装备描述缓存及跨刷新运行时快照 + 12s 稳定焦点复用。
+   - [待用户实机反馈] 1) 中转站/整备进入 `EquipmentTree` 浏览、购买、穿脱装备及 `InsideAreaShop` 买装备流畅度与版本号 `1.0.0` 播报；2) `AreaSelection` 地图浏览全部地点与焦点稳定度；3) `Shift+F12` 调试日志实机校验。
+
+======================================================================
+[2] 增量逆向与改动日志 (APPEND-ONLY LOG) — 只向末尾追加，严禁回改历史
+======================================================================
+
+### [2026-11-13] 01 | 基础无障碍模块完备版基线
+- 范围: Battle / Story / Exploration / BunkerKeypad / Generation & Maintenance / MetaMenus & Map / Ending / Tutorial / Overlay / Popup
+- 状态: 已在前期对话完成主流程无障碍改造，支持游戏内按 F5 热重载与独立发布包导出。
+
+### [2026-11-13] 02 | 修复角色整备装备分页 (EquipmentPlate) 严重卡顿
+- 现象: 用户报告日志显示装备分页切换与刷新极度卡顿。
+- 根因与改码:
+  * GenerationAndMaintenanceHandler.CollectMaintenanceCurrentEquipmentSlots(L559) 新增静态 _equipSlotCache 缓存。
+  * GameLocale.EquipmentPartName 新增部位名称缓存；RichTextCleaner.ResolvePlayerName 新增 2s TTL 缓存。
+  * FocusNavigator 新增单轮刷新缓存 BeginRefreshCaches(L2041) / EnsureLayerSwitcherFrameCache(L2109)（LayerSwitcher/NameInputPopup/EndingPanelController/PlayerRawInfo），并给 OnMaintenanceMainUpdated(L171) 增加可见性守卫。
+- 验证: 已并入后续正式构建通过。
+
+### [2026-11-13] 03 | 补全装备/主动技能/成就商店购买路径与锁定态可读性
+- 现象: 用户无法判断装备树、主动技能树及弹窗购买按钮何时可买/为何不可买（interactable=false 按钮原先被跳过或仅靠原生 alarmText 提示）。
+- 逆向依据:
+  * 确认 EquipmentPopupObject.SetButton @ 0x1804C1860、SkillNodeObject.CreateSkillPopup @ 0x1804F0F80、SkillPopupObject.SetButton @ 0x1804F1D20、AchievementShopEquipmentPopup @ 0x18053B600、AchievementShopSkillPopup @ 0x18031BD10 与 PopupClose 行为。
+- 改码细节:
+  * strings.json: 新增 equip_gold_fmt, maintenance_equip_slot_fmt, equip_node_*_hint, active_skill_*_hint, equip_popup_buy_fallback, purchase_disabled_fallback, suffix_disabled_reason_fmt, suffix_disabled_only_fmt；更新 meta_shop_unlock_fmt。
+  * GenerationAndMaintenanceHandler.cs: CollectActiveSkillNodes(L461-489)、CollectEquipmentTreeNodes(L513-544) 保留锁定节点并附带可用提示；装备槽改用 maintenance_equip_slot_fmt(L684)。
+  * FocusNavigator.cs: 新增 ShouldIncludeDisabledSelectable(L1726)、GetDisabledSelectableReason(L1736)、TryGetDisabledPopupButtonReason(L1747)、FirstNonEmptyCleanText(L1798)、FormatEntrySpeech(L1863)，并修正 equip_gold_fmt 与 equipButtonText.activeInHierarchy 判定。
+- 构建与自检: Build_HotReload.bat 编译 0 警告 0 错误；Export_Release_Package.bat 生成 ShamblesAccess_Release.zip (38.48 MB)；启动Shambles无障碍版.bat --check 退出码 0。
+- 下次接续钩子: 若用户实机测试发现某一购买弹窗按钮文案仍漏读或焦点跳转异常，直接先查 TryGetDisabledPopupButtonReason(L1747) 与对应弹窗类型名。
+
+### [2026-11-13] 04 | 建立跨对话增量账本机制 (REVERSE_NOTES.txt)
+- 改动: 更新 reverse-engineering\SKILL.md、reverse-skill-router\SKILL.md 及根 SKILL.md，落地“读前查账、结束增补”规则，并在本项目根目录初始化 REVERSE_NOTES.txt。
+- 接续方式: 新开对话后只需说“先读 REVERSE_NOTES.txt，接着上次测一下……/查一下……”，Agent 即可直接跳过全盘扫描进入精准定位。
+
+### [2026-11-13] 05 | 新增项目根目录自动规则 (AGENTS.md)
+- 改动: 在 f:\game\Shambles\AGENTS.md 建立独立目录规则（无 frontmatter，全目录及子目录自动常驻生效），固化“先读 REVERSE_NOTES.txt、严禁起 Shambles.exe、文案走 strings.json、常用构建/自检命令、收尾增量写回账本”契约。
+- 接续效果: 今后在本项目内打开任何新对话，即使未主动触发 reverse skill，也会自动加载上述上下文并先查 REVERSE_NOTES.txt。
+
+### [2026-11-13] 06 | 修复整备/开局卡组构建页背包与出战卡组移卡无反应
+- 现象: 用户在整备卡组页选中背包卡牌按回车/点击仅反复播报 `查看卡牌：背包卡牌（回车加入出战卡组）：...，数量 x1` (`card_view_fmt`)，卡牌未移入出战卡组。
+- 逆向根因 (`GameAssembly.dll` + `Assembly-CSharp.dll`):
+  * 原 `CollectMaintenanceDeckCards` 直接调用 `deckList.AddCard(dco)` / `bagList.AddCard(dco)` 并回落 `SendPointerClick`。
+  * 反汇编确认 `DragDropList_Bar.AddCard` (`0x1804BB030`) 结尾 `xor al, al` 恒返回 `false`；`DragDropList_Card.AddCard` (`0x1804BD250`) 仅同 Index 合堆返回 `true`；且 `SendPointerClick` 只负责左键切视图/高亮，原生移卡靠右键 `DragDropList_Card.ElementClickEvent` (`0x1804BE440`) 与 `DragDropList_Bar.ElementClickEvent` (`0x1804BC300`) 构造 `ReorderableListEventStruct` 后调用目标列表 `ElementAddEvent` 完成拆堆、`PlayerCardListDao.UpdateCardData` 落库与 `Align`。
+- 改码细节:
+  * `ShamblesAccess\strings.json` (L482-485): 新增 `deck_max_limit`, `deck_min_limit`, `deck_fixed_cannot_remove`, `deck_move_failed`。
+  * `GenerationAndMaintenanceHandler.cs`: 拆分 `ActivateDeckCard(L735)`, `TryMoveBagCardToDeck(L765)`, `TryMoveDeckCardToBag(L818)`, `ResolveDeckCardName(L855)`, `PlayLimitAlert(L865)`, `BuildDragDropEvent(L875)`；按原生流程校验 `<50`/`>15` 上下限并播报 `CommonDefine.Current.DeckMaxAlertString/DeckMinAlertString` + `AlertText.PlayAlert`，拆堆克隆弹出 `temporaryIDList[0]`，触发 `ElementAddEvent` 并补调 `DeckManager.RefreshCount()`；固定卡组卡牌返回 `deck_fixed_cannot_remove`，可移卡列表失败不再伪播报 `card_view_fmt`。
+- 构建与自检: `Build_HotReload.bat` 编译 0 警告 0 错误；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.48 MB)；`启动Shambles无障碍版.bat --check` 退出码 0。
+- 下次接续钩子: 实测验证 x1 与多张堆叠背包卡移入、满50/少于15拦截、固定卡组提示及整备计数刷新。
+
+### [2026-11-14] 07 | 修复 DlcShop (扩展包购买) 商店不可操作、条款弹窗隔离及推荐/贝拉交互
+- 现象: 进入 DlcShop 仅采集到 4 项（返回、贝拉对话、激活/停用按钮、选项），8 个扩展包全漏，推荐DLC不可跳转，且条款/购买同意弹窗无模态焦点隔离。
+- 逆向根因 (`GameAssembly.dll` + `level11` / `sharedassets11.assets`):
+  * `DlcShopItemObject` 根 `RectTransform` 为 `0x0`，可点击区在子级 `TextPanel/ItemButton`；原 `CollectDlcShopItems` 先将 `it`/`btn` 写入 `coveredGoIds` 再用 `IsStrictlyVisible(it.transform)` 判死，把 8 项全过滤并阻断 `CollectStandardSelectables`。
+  * `TermsPanel` (`DownloadPanelImage`) 与 `DlcShopNationalChangeSetter.agreePanel` (`AgreePanelImage`) 挂载于 `PopupCanvas`，非 `DlcShopItemPanel` 子级也未挂载 `PopupObject`/`PopupClose`，导致 `TryGetSemanticControlName` 取不到面板、无模态提权、Esc 无法关闭。
+  * `DlcShopItemPanel.ProductNameText` 在 `level11` 中为 `act=False`；`DlcShopItemSmallObject`（推荐DLC）无 `Button`，靠 `DlcShopItemSmallObjectInputHandler` + `GetShopItemObject`/`SelectItem`；韩国 `AgreetoBuyProductButton` 叠盖于 `BuyProductButton` 上方；`DlcShopBellaText.Start` 与 `SetRandomText` 共用 `0x180450030`（只能挂后者）。
+  * `DlcShopManager.PurchaseProductOnSteam` (`0x1804537B0`) -> `SteamWorksProductManager.<PurchaseProduct>d__6.MoveNext` (`0x1804C5620`) 检查 `SteamManager.Initialized` 与 `SteamApps.BIsDlcInstalled`，未拥有则拉起 Steam 商店覆盖层。
+- 改码细节:
+  * `ShamblesAccess\strings.json`: 新增 `popup_names` (`DlcTermsPopup`, `DlcAgreePopup`) 与 `messages` (`dlc_item_selected_fmt`, `dlc_recommend_*`, `dlc_bella_*`, `dlc_terms_hyperlink`, `dlc_japan_terms_1/2`, `dlc_cancel`, `dlc_steam_*`, `dlc_shop_summary_*`, `dlc_panel_no_desc`)。
+  * `FocusNavigator.cs`: 新增 `_inActivateCurrent` 与 `SuppressNextActionEchoIfActivating`(L106)；`PickDefaultFocusIndex`(L352) 加入 `FocusKind.DlcItem`；新增 `GetCachedDlcShopItemPanel`(L2142)/`GetActiveDlcModalRoots`(L2166) 接入 `GetPopupPriorityBoost`(L1982 返回 Tier 3) 与 `TryCloseActiveModalWithoutStack`(L811)；`TryGetSemanticControlName`(L3027) 补齐条款/同意弹窗、`AgreetoBuyProductButton`、`JapanTermsButton1/2` 与 `DlcShopBellaText` 语义名。
+  * `MetaMenusAndMapHandler.cs`: 重写 `CollectDlcShopItems`(L615) 按 `btn.transform` 判可见并标选中态（`SortGroup=0`），补齐当前详情摘要条（回退读 `dlcShopItemData?.name`）、`recommendDlcShopObjectList` 回车跳转选中、韩国模式去重 `buyProductButton`、条款/同意弹窗文本摘要；`BuildMetaOrEndingSummary`(L1219)/`BuildDlcShopSummary`(L1275) 生成商店结构化摘要。
+  * `SceneAndPopupMonitor.cs`: 新增 680ms 场景动画稳定窗 `IsWithinDlcShopSettleWindow`(L41) 与二次刷新调度（`480ms`+`920ms` 播报，~800ms 复扫），`ReadFullCurrentScreen`(L416) 在 `DlcShop` 走结构化摘要，`PollDlcShopModals`(L770) 轮询 `TermsPanel`/`agreePanel` 开闭与 `NotifyDlcSteamPurchaseStarted` 覆盖层提示。
+  * `ShamblesAccessModule.cs`: 新增 `DlcShopBellaText.SetRandomText`(L610) 与 `DlcShopManager.PurchaseProductOnSteam`(L621) Postfix；`Postfix_DlcShopItemPanelUpdate`(L588) 避开入场动画窗并在 `ActivateCurrent` 期间调用 `SuppressNextActionEchoIfActivating` 消除双击回声。
+- 构建与自检: `Build_HotReload.bat` 0 警告 0 错误；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.49 MB)；`启动Shambles无障碍版.bat --check` 退出码 0。
+- 下次接续钩子: 若实机测中条款链接 (`HyperLinkObject`) 打开外部网页无提示、或日本法说明文本提取偏空，查 `FocusNavigator.TryGetSemanticControlName`(L3027) 与 `PollDlcShopModals`(L770)。
+
+### [2026-11-14] 08 | 逆向确认新探险是否重走“地下到地上”新手引导
+- 问题: 用户询问每次开「新探险」是否都需要重新走一遍从地下地堡到地上的新手引导。
+- 逆向依据 (`GameAssembly.dll` + `level1/level2/level3` + `game_data.exlix` + `zh_CN.json`):
+  * 初始全局存档 `CheckData` (Json 索引 `1`, `CheckData..ctor @ 0x180326910`) 置 `isFirstPlay (+0x13) = 1`, `isFirstLockPickPlay (+0x14) = 1`。
+  * `StartGame.<Start>b__3_0 @ 0x180485C60`（创建角色点开始）：`isFirstPlay != 0` 时设 `CurrentMapIndex=2`（`"DUNGEON_MAP"` B4F 2~B1F 8）进 `EndingTrailer (9)` 播 `introTrailer` 后进 `InsideArea (4)`；`isFirstPlay == 0` 时直接设 `MapIndex=1`（`"WORLD_MAP"`）、`AreaIndex=10`（掩体）并进 `AreaSelection (3)`。
+  * 首次从地下 `Map 2` 走出进入地上 `Map 1` 时，`SelectionController.AddMapData @ 0x180495540` 将 `CheckData+0x13` 设为 `0` 并写入 Json(1)，`AreaSelectionLayer.Start @ 0x180544970` 首次弹出 `TutorialEndPopup`（重置教程期间技能/装备/培养点，保留图鉴）并置 `CheckData+0x11=1`。
+  * 主菜单点击「新探险」(`NewGame.<InitializeButton>b__2_0 @ 0x18051D860` -> `NewGame.StartNewGame @ 0x18051D7A0`) 仅删单局 SQLite DB(1) 与 Json(2)，保留 `CheckData`；且 `NewGame.OpenTutorialSkipButton @ 0x18051D6B0` / `MainMenuTutorialSkipPopup` 在代码与 `level1` 中未被调用（`active=False`）。仅当在设置中触发 `ResetGameDataPopup.ResetTutorial @ 0x1803086C0`（`DeleteAllData`）或首次未走出地下前就开新探险时才会重走地下流程。
+  * 各界面遮罩教学气泡由 `TutorialTrigger.StartTutorial @ 0x180506650` 记入 `CheckData.tutorialData (+0x20)`，已播过的界面指引后续新开也不再自动弹出。
+- 结论: 本次纯解答游戏原生机制，未改动 Mod 代码与发布包。
+
+### [2026-11-14] 09 | 战斗界面极简化 + 单键快捷键、准备界面分层排序与方便条 (F/U/[/]/B/O)
+- 现象: 用户反馈 (1) 准备界面多分页存在左右区块聚焦混排、淡出层串焦、页签/功能按钮名称缺漏或错配；(2) 战斗界面中角色信息、查看牌库、弃牌堆、设置等按钮混在手牌焦队列（如 `1/12`~`12/12`），希望主屏幕默认只留手牌、按钮改单键直达，并在准备界面增加快速查可解锁/可购/分区的方便条与杂项隔离。
+- 逆向依据 (`GameAssembly.dll` + `Assembly-CSharp.dll` ilspycmd):
+  * `GameManager.Update` 原生仅绑 `Esc/Backspace/Return/Space/C/M/J/L`，`MiniGame_LockPick` 绑 `A`，`TurnEndButton.Update` 绑 `Space`；`D/G/I/O/K/E/T/V/F/U/[/]/B` 原生全空闲。
+  * `EquipmentPopupObject.SetButton @ 0x1804C1D3A..0x1804C2013` 与 `SkillPopupObject` 验证装备购买核对 `PlayerInfo.gold` 及 `unlockedEquipmentList`、主动/被动技能解锁核对可用培养点；`BattleCardListPopup` 以 `popupBackgroundImage.sprite` (`deckBackground`/`graveyardBackground`) 与 `BattleCardListPopupButton.listType` 区分牌库与弃牌堆；`GenerationLayerSwitcher.currentLayer` 为枚举类型。
+- 改码细节:
+  * `ShamblesAccess\strings.json`: 更新 `metric_hotkey_help` 并新增 46 个战斗快捷键、方便条分类、解锁/金币提示与 `AlignDropDown`/`Filter`/`SwitchLayer`/`ResetSkillPoint`/`GoBack`/Tab 回退语义名键；全部消息与占位符通过脚本校验。
+  * `FocusNavigator.cs`: 新增 `FocusEntry.SortOrder` (`RefreshItems` 按 `SortGroup -> SortOrder -> -Round(ScreenY/24f) -> ScreenX` 排序)、`RegisterPostLayerFilter`、`FocusElementByInstanceId`、`ToggleOptionModalHotkey`、`EnsureVisibleInScrollRect`（自动随焦点滚动列表）；屏蔽淡出 `GenerationLayerSwitcher` 旧步骤，用 `ExtractDirectChildrenText` 与 `MaintenanceMainLayer` 文本修复 `LayerSwitcher` 页签及排序/筛选/`SwitchLayer`/`ResetSkillPoint`/`GoBack` 语义命名；`TryClassifyStandardPrepControl` 分区归组。
+  * `BattleHandler.cs`: 默认 `_handOnlyBattleView = true`，`FilterBattleFocusEntries` 在玩家可用回合无弹窗时仅保留从左到右排序的 `BattleCard`（0 张手牌时保底保留结束回合），完整模式亦按 `SortGroup 1..5` 分组；新增 `TryHandleBattleHotkey`（`D` 牌库、`G` 弃牌堆、`I` 角色信息、`K` 主动技能、`E` 存活敌人详报轮询、`T` 结束回合、`O` 设置、`V` 切换仅手牌/完整战场视图）。
+  * `GenerationAndMaintenanceHandler.cs`: 卡牌页背包(`10`)/固定(`20`)/出战(`25`)/工具(`60+`)、装备槽(`10+part`)与技能/装备树节点及操作按钮严格分层排序；按 `PlayerInfo.gold`/`unlockedEquipmentList` 与 `GetAvailableSkillPointsStatic()` 修正无培养点或金币不足节点提示；`FilterPreparationFocusEntries` 默认隔离顶部 `UIBar`/`OptionButton`/公告，`TryHandlePreparationHotkey` 提供 `F`(分类隔离循环)、`U`(按 SP/金币/卡组上下限/红点查可解锁或可购项并自动滚入跳转)、`[`/`]`(切分页/步骤)、`B`(主被动切换/进出装备树)、`O`(设置)。
+  * `ShamblesAccessModule.cs` & `Shambles无障碍使用说明.txt`: 注册双 `PostLayerFilter` 与非文本输入态/非密码锁热键分发，并同步更新玩家说明文档。
+- 构建与自检: `Build_HotReload.bat` 编译 0 警告 0 错误；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.51 MB)；`启动Shambles无障碍版.bat --check` 退出码 0；脚本校验全部本地化键与占位符完整通过。
+- 下次接续钩子: 若实机中 `LayerSwitcher` 切到子页签、滚动列表某条目未完全进视区，或战斗中某一特殊卡牌弹窗未正常交接，优先排查 `FocusNavigator.EnsureVisibleInScrollRect(L527)`、`BattleHandler.HasOpenNonOptionBattlePopup(L567)` 与 `GenerationAndMaintenanceHandler.DetectPrepSurface(L2308)`。
+
+### [2026-11-14] 10 | 彻底移除 Python 依赖：独立原生 C# x64 语音服务 (ShamblesAccess.Worker.exe) 替代 tolk_worker.py
+- 现象/诉求: 玩家端 `ShamblesAccess_Release.zip` 与启动器先前依赖系统安装 Python 3 运行 `tolk_worker.py`；现已自带 `talk\x64\Release\Tolk.dll`，改为纯原生方案实现免装 Python 解压即玩。
+- 架构选型与改码细节:
+  * 新增独立项目 `ModSource\ShamblesAccess.Worker\`（目标框架 `net472`、`PlatformTarget=x64`、`Prefer32Bit=false`，Windows 10/11 系统内置运行库直跑，产物仅 ~24 KB `ShamblesAccess\Worker\ShamblesAccess.Worker.exe`，零 NuGet/外部运行库依赖）：
+    - `TolkDriver.cs`: 独立 STA 线程先调 `kernel32!SetDllDirectory` 与 `LoadLibrary` 显式钉住 `talk\x64\Release\Tolk.dll` 及其同目录读屏插件（NVDA/SAAPI/ZDSR 等），使用 `CallingConvention.Cdecl` + `UnmanagedType.I1` + `IntPtr`（防 `Tolk_DetectScreenReader` 静态宽字符指针被 CLR 误释放），维持 FIFO 指令队列与退出 `Tolk_Unload`。
+    - `RulesStore.cs` / `WorkerPaths.cs` / `WorkerLogger.cs`: 保留 `rules.json` 修改时间热重载、`<sprite name=...>` 说话人映射、`AnyTagRegex` 与正则替换、120ms `Stopwatch` 防抖及 `worker.log` 日志格式。
+    - `Program.cs`: 接入 `Local\ShamblesAccess_Worker_{port}` `Mutex(initiallyOwned: true)` 单实例锁与 `ExclusiveAddressUse = true` 防端口双绑，支持 `--host`/`--port`/`--parent-pid`（`OpenProcess(SYNCHRONIZE)` + 进程存活补判防竞态孤儿）。
+  * 宿主与外围迁移:
+    - `HostConfig.cs` (`WorkerExeRelPath = @"Worker\ShamblesAccess.Worker.exe"`, L10) 与 `WorkerBridgeClient.cs` (`TryAutoLaunchWorker` L69 / `LaunchWorkerProcess` L109) 优先拉起原生 EXE（保留仅当用户显式填回脚本配置时的 Python 兜底），同步更新 `ShamblesAccess\config.json`、`Start_Worker_Console.bat`、`Launch_Shambles_Access.ps1`（删 Python 校验、增 .NET 4.7.2 检查与 `ShamblesAccess.Worker.exe` 孤儿清理）、`Export_Release_Package.ps1`（打包 `Worker\ShamblesAccess.Worker.exe` 及 `.exe.config` 与 `Start_Worker_Console.bat`）、`RichTextCleaner.cs`(L57 注释) 与 `Shambles无障碍使用说明.txt`(L7, L109)，并删除 `ShamblesAccess\tolk_worker.py`。
+- 验证结果:
+  * `ShamblesAccess.Host`、`ShamblesAccess.Worker`、`Build_HotReload.bat` (`ShamblesAccess.Module`) 均 0 警告 0 错误编过。
+  * 在仅保留 Windows 系统目录的最小 `PATH`（无 Python / 无 .NET SDK）下实测：1) `启动Shambles无障碍版.bat --check` 退出码 0；2) `ShamblesAccess.Worker.exe` 自动读 `config.json` 默认端口 47821、成功加载 `Tolk.dll` (`driver=OneCore, speech=True`)、重复启动互斥退出码 `2`、`hello`/`speak` (`<sprite name=abel>` 展开与去重防抖)/`silence` 正常处理、父进程退出后自动停服退出；3) `Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.52 MB / 327 条目，不含 `.py`/`AGENTS.md`/`REVERSE_NOTES.txt`/`ModSource`)。
+- 下次接续钩子: 请用户直接运行游戏，确认黑框隐身自启、`Tolk_Load` 接入 NVDA/争渡/SAPI 实机朗读及关闭游戏后 `ShamblesAccess.Worker.exe` 自动退出均正常。
+
+### [2026-11-14] 11 | 启动器支持正版 Steam 自动识别与 `steam://rungameid/2963800` 拉起
+- 核查依据 (`Shambles.exe` / `GameAssembly.dll` / `global-metadata.dat` / `steam_api64.dll.bak`):
+  * `Shambles.exe` 无 `.bind` SteamStub 壳与内核反作弊，含 `RestartAppIfNecessary` + `SteamManager`；`ModSource\ShamblesAccess.Module` 无写死原生 `0x...` 偏移；`Export_Release_Package.ps1` 不覆盖 `steam_api64.dll`。
+- 改码细节:
+  * `ShamblesAccess\Launch_Shambles_Access.ps1`: 新增 `-Direct` 开关、校验 `doorstop_config.ini` `enabled = false` 警告；当无 `steam_appid.txt`/`steam_settings` 且 `steam_api64.dll` 证书含 `Valve Corp`、路径位于 `\steamapps\common\` 且已注册 `steam:` 协议时，自动走 `steam://rungameid/2963800`（支持 `$cfg.SteamAppId` 覆盖）免除游戏二次自重启；`--check` 同步报告当前识别的启动模式。
+  * `启动Shambles无障碍版.bat`: 新增 `--direct` 透传强制本地直启；`Shambles无障碍使用说明.txt` 补充正版 Steam 两种启动方式说明。
+- 构建与自检: `启动Shambles无障碍版.bat --check` 退出码 0（报告 `本地直启模式（直接启动 Shambles.exe）`），`Export_Release_Package.bat` 重新打包生成 `ShamblesAccess_Release.zip` (38.52 MB)。
+- 下次接续钩子: 待在真实 Steam 客户端目录实测 `steam://rungameid/2963800` 与 Steam 覆盖层/DLC 购买流程。
+
+### [2026-11-14] 12 | 精简说明文档为纯快捷键版并更正中文译名《废土之歌》；修复 PS1 BOM 编码并重打包
+- 改动细节:
+  * `Shambles无障碍使用说明.txt`: 更正标题与译名为 `《废土之歌》（Shambles）无障碍 Mod 快捷键说明`，删除环境/启动/机制/打包散文，仅保留五组完整实装快捷键（通用导航与掩体密码锁、F1~F12/H 功能键、数字键 1~0、战斗 D/G/I/K/E/T/O/V、准备 F/U/[/]/B/O）。
+  * 修复 `ShamblesAccess\Launch_Shambles_Access.ps1` 缺少 UTF-8 BOM (`EF-BB-BF`) 导致 PowerShell 5.1 解析失败的问题，并重导出发布包。
+- 验证结果:
+  * `Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.52 MB)，验证压缩包内 `Launch_Shambles_Access.ps1` 字节头为 `EF-BB-BF`。
+  * `启动Shambles无障碍版.bat --check` 退出码 0（通过自检并打印 `本地直启模式`）。
+
+### [2026-11-14] 13 | 新增补给/整备潜质技能速览热键 (P / 双击P / Shift+P) 与全场景焦点/光标切换性能优化
+- 逆向/诊断要点:
+  * 原 `MoveFocus` 每次光标移动若未复用清单会触发完整 `RefreshItems()`, 而全量采集会在非对应场景执行 `FindObjectsOfType` / `GetComponentInParent` 弹窗优先级扫描 (`ComputePopupPriorityBoost`), 且 `TutorialAndOverlayHandler.OnUpdate` 每帧无节流全量扫 `TutorialController` 与 `TMP_Text/Text`。
+  * `BattleHandler.CollectBattleControls` 在 `_handOnlyBattleView` 开启时仍提前构造主动技/敌人(`O(N^2)` 同名遍历)/装备(`PlayerInfoDao`)/诅咒文本；`GenerationAndMaintenanceHandler` `PassiveSkill` / `CardData` / `AreaDao` / `CharacterDao` 与 `UserInfo` 每次重扫均重复查 DAO。
+- 改动细节:
+  * `GenerationAndMaintenanceHandler.cs`: 在 `TryHandlePreparationHotkey` 新增 `P` (单按速报剩余培养点、已激活潜质总数与总属性加成、前置已通待点亮数、当前主动技能、角色特性与跳转提示) 及 `连按两次 P (<=3.0s) / Shift+P` (`JumpToPassiveSkillTreeHotkey` 自动关闭装备树或从其它整备分页切至 SkillTab 并经 `OnFrameTick` 自动切至 `PassiveSkillTab`); 提取共享潜质统计缓存 (`_passiveSkillStatsCache`, `_passiveSkillDescCache`, `TryAggregateUserPassiveSkills`, `BeginPrepRefreshPass`/`EndPrepRefreshPass`, `HasOpenBlockingPrepPopup` 单遍缓存) 并为 `CollectGenerationAndMaintenanceControls` / 节点采集加场景门控与 `modalBoostOverride`。
+  * `FocusNavigator.cs`: 新增 `_navTopologyVersion` / `BumpTopologyVersion()` 与 `CanReuseItemsForRapidMove(<=450ms)` 快速切焦清单复用(严格校验场景、拓扑版本号、`Selectable.allSelectableCount`、无挂起扫描、目标激活可交互)；`BeginRefreshCaches` / `EndRefreshCaches` 统一管理每轮 `Scene` / `UserInfo` / `PlayerInfo` / `_refreshBoostByTransformId` 记忆化与 `_staticCardDescCache`；`ComputePopupPriorityBoost` / `CollectSpecialControls` / `CollectStandardSelectables` / `TryGetSemanticControlName` 全量场景门控；`StoryChoice`/`Encounter`/`EncounterReroll`/`NextStory` 传 `modalBoostOverride: 0`。
+  * `BattleHandler.cs`: 新增 `_characterBaseNameCache`、$O(N)$ `BuildEnemyDisplayNameMap`；`_handOnlyBattleView` 且无覆盖层时保留 `coveredGoIds` 并跳过冗余详情格式化；`modalBoostOverride: 0/3` 与 `GetCachedPlayerInfo()` 复用。
+  * `MetaMenusAndMapHandler.cs`、`StoryAndExplorationHandler.cs`、`TutorialAndOverlayHandler.cs`、`ShamblesAccessModule.cs`、`GameLocale.cs`: 按场景分派采集、复用 `TryAggregateUserPassiveSkills`、卡片静态缓存、`AreaDao` 缓存、`TutorialAndOverlayHandler.OnUpdate` 空闲 `250ms` 节流(Hook 触发即刻清零唤醒)、`GameLocale.LoadExternalStrings` 统一清理静态缓存，接入 `_genMaint.OnFrameTick()`。
+  * `ShamblesAccess\strings.json` 与 `Shambles无障碍使用说明.txt`: 补充 16 条 `prep_passive_*` / `prep_jump_passive_*` 文案并更新 `metric_hotkey_help` 与说明书第五节 `P / Shift+P` 说明。
+- 验证结果:
+  * `Build_HotReload.bat` 编译 `ShamblesAccess.Contracts` 与 `ShamblesAccess.Module` 成功（`0 个警告, 0 个错误`）。
+  * Python 脚本校验 `ShamblesAccess\strings.json` 为合法 UTF-8 JSON（`MSG=580, NAV=29, META=4, DUPLICATE_KEYS=[], MISSING=0`），所有 `.ps1` 均保留 UTF-8 BOM (`EF-BB-BF`)。
+  * `Export_Release_Package.bat` 成功导出 `ShamblesAccess_Release.zip` (38.52 MB)；`启动Shambles无障碍版.bat --check` 退出码 0；游戏实测效果待用户进游戏验证。
+
+### [2026-11-14] 14 | 新增全局焦点行首/行尾/快速翻页键 (Home / End / PageUp / PageDown)
+- 改动细节:
+  * `FocusNavigator.cs`: 在 `OnUpdate` (`L199-222`) 新增 `Home` (`MoveFocusToEdge(false)` 跳第1项)、`End` (`MoveFocusToEdge(true)` 跳最后1项)、`PageUp` / `PageDown` (`MoveFocusByPage(-10 / +10)` 上下快速步进10项，Clamp 不越界)；将 `CanReuseItemsForRapidMove` 重构为 `CanReuseItemsForTarget` (`L457`) 并抽出共享核心方法 `MoveFocusToTarget` (`L506`)，统一复用 450ms 快速缓存与 `EnsureVisibleInScrollRect` 滚动定位。
+  * `ShamblesAccess\strings.json` (`metric_hotkey_help`) 与 `Shambles无障碍使用说明.txt` (第一节 `L6-7`) 同步加入 `Home / End` 与 `PageUp / PageDown` 说明。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`)；Python 脚本验证 `strings.json` 合法且零缺失/重复键、所有 `.ps1` 含 UTF-8 BOM；`Export_Release_Package.bat` 成功导出 `ShamblesAccess_Release.zip` (38.53 MB)；`启动Shambles无障碍版.bat --check` 退出码 0。
+
+### [2026-11-14] 15 | 修复角色修改名字无效、输入框 Enter 死循环 / Esc 误清空与随机骰子未接管 Bug
+- 现象: 创建角色界面打开改名弹窗 (`Name Input Popup`) 后修改角色名字无法生效，随机生成名字也缺少稳定反馈与缓存同步。
+- 逆向根因 (`GameAssembly.dll` + `level2`):
+  * `TMP_InputField.OnUpdateSelected` (`0x181991A90`) 在同帧 `EventSystem.Update` 先于 `FocusNavigator.OnUpdate` 执行：按 `Return`/`KeypadEnter` 后单行输入框立即失焦 (`isFocused=false`)，原 `TryFinishOrCancelEditingTextField` 误判“未在编辑”放行 `Return` 进入 `ActivateCurrent` 再次全选并激活输入框，形成死循环且方向键无法下移至 `Confirm`；按 `Escape` 时因 `InputField (TMP)` 原生 `m_RestoreOriginalTextOnEscape=true`，`DeactivateInputField` (`0x181988B90`) 在清 `isFocused` 同时直接回滚 `m_OriginalText` 抹除刚输入的新名字，随后 `TryFinishOrCancelEditingTextField` 漏判进而触发 `TryEscapeOrCloseTop` 整弹窗关闭。
+  * `TMP_InputField.DeactivateInputField` 当 `m_CachedInputRenderer != null` 时会把 `ReleaseSelection` (`0x181992620` -> `NameInputPopup._InitializeButtons_b__14_3` 16 权长截断) 延后到 `LateUpdate`；此外 `NameInputPopup.Start/InitializeButtons` 将随机骰子绑到 `_InitializeButtons_b__14_1` (`0x180484300`)、将确认按钮绑到 `_InitializeButtons_b__14_2` (`0x1804843F0`), 而 Mod 原只钩住未绑按钮的 `InputRandomName` (`0x180483DD0`)，未钩 `b__14_1` / `b__14_2` / `InputName`。
+- 改码细节:
+  * `ShamblesAccess\strings.json`: 在 `nav` 新增 `input_name_done_fmt`（提示完成并下移按确认名字保存），在 `messages` 新增 `name_confirm_feedback_fmt` 与 `name_empty_warning`。
+  * `FocusNavigator.cs`: 新增静态编辑追踪 `_editingInputField` / `_editingStartedFrame` / `_editingFinishedFrame`，拆分 `BeginEditingTextField` (`L2432`, 置 `restoreOriginalTextOnEscape=false`)、`CompleteEditingTextField` (`L2457`, 置 `_focusHandledEscapeFrame` 防同帧关弹窗、名框退出即同步调 `ReleaseSelection` 截断并清 `EventSystem` 选中)、重写 `TryFinishOrCancelEditingTextField` (`L2486`, 守卫活跃 IME `compositionString` 且在 TMPro 同帧失焦后仍准确接管 `Enter`/`Esc`) 与 `IsEditingTextField` (`L2548`)，在 `OnUpdate` (`L227`) 防同帧 `Return`/`Space` 重激活，并在 `TryCloseActiveModalWithoutStack` (`L1079`) 增加 `NameInputPopup` 兜底关窗。
+  * `GenerationAndMaintenanceHandler.cs`: 保留 `OnNameRandomized` (`L279`) 并新增 `OnNameConfirmed` (`L284`)，提取共享 `HandleNamePopupUpdated` (`L289`) 与 `ResolvePopupPlayerName` 立即失效 `RichTextCleaner` 2s 姓名缓存、抑制按钮双击回声、空名警告，并在确认后将焦点复归 `popupOpenbutton`（更新后显示“修改名字：{name}”）。
+  * `ShamblesAccessModule.cs`: 补充 `NameInputPopup._InitializeButtons_b__14_1` (`L246`, `Postfix_NameRandomize`) 与 `_InitializeButtons_b__14_2` / `InputName` (`L247-248`, `Postfix_NameConfirm`) Harmony Postfix。
+- 验证结果:
+  * `Build_HotReload.bat` 编译通过（`0 个警告, 0 个错误`）；`validate_strings.py` 验证 `strings.json` 合法且无重复键（`nav=30, msgs=582`，全部直接 `Nav/FmtNav/Msg/FmtMsg` 键含新增 3 键 0 缺失；旧代码 4 处 `LiveOrMsg` 回退 `OkButton`/`ResetButton` 非本次范围未动），全部 `.ps1` 含 UTF-8 BOM (`True`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.53 MB)；`启动Shambles无障碍版.bat --check` 退出码 0。
+
+### [2026-11-14] 16 | 修复技能页 `P`x2/`Shift+P` 误报未找到入口、补全技能与装备精确前置名称与锁定原因播报
+- 现象: 用户已在技能分页时按 `双击 P`/`Shift+P` 仍提示 `当前页面未找到潜质技能树入口（请先切至技能分页）`，且锁定主动技能/装备被误标为可点亮或可购买，点开后仅见原生泛型提示“需要解锁上级技能/前置装备”。
+- 逆向根因 (`GameAssembly.dll` + `scenes_dump`):
+  * `MaintenanceMainLayer` 挂于常驻父节点 `Layers`，原 `DetectPrepSurfaceUncached` 先查 `main.gameObject.activeInHierarchy` 恒成立，把技能/装备/卡组分页全误判为 `MaintOverviewTab`；同时 `LayerSwitcher.DragLayerOnTop @ 0x1804E6B80` 会把当前激活分页按钮设为 `interactable=false`，导致 `HandleSwitchTabOrStepHotkey` (`[/]`) 与 `JumpToPassiveSkillTreeHotkey` 跳过当前分页并忽略“单树同屏无 `SwitchLayer` 按钮”以及 `Generation` Step 3 (`Skill`) 技能树结构。
+  * 原节点采集未校验 `Skill.adjacentNodeList` 与 `Equipment.parentIndexList` / `Portrait.dedicatedEquipmentIndex` / `eq.cost > 0`，并把无标价栏非商店装备 (`cost == ""`) 误判为已拥有；且主被动技能节点 ID (`<10000` vs `>=10000`) 共享 `PlayerUnlockListDao.GetEveryUnlockedSkillHashSet(1)` 并通过桥梁 (`adjacentNodeList`) 互为前置（OR 关系：解锁任意邻接前置或根节点 `0` 即可解锁）。
+- 改码细节:
+  * `ShamblesAccess.Module.csproj`: 新增 `Il2CppSystem.Core.dll` `<Private>false</Private>` 引用支持 `HashSet<int>`。
+  * `ShamblesAccess\strings.json`: 修正 `equip_gold_enough_hint` 并新增 33 个本地化键（`prep_prereq_or_sep`、`passive/active_skill/equip_prereq_label_fmt`、各锁定与前置明细键、`prep_skill_switched_passive/active`、`prep_jump_passive_gen_next/prev_fmt` 及零可操作汇总提示）。
+  * `GenerationAndMaintenanceHandler.cs`: 重写 `DetectPrepSurfaceUncached`(L3035) 以 `LayerSwitcher.currentLayer`/`layers[currentLayer]` 与 `main.startButton` 可见性为准；修复 `HandleSwitchTabOrStepHotkey`(L2848)、`JumpToPassiveSkillTreeHotkey`(L1989 兼容统一 `SkillTree` 与 `Generation` Skill 步骤，其余步骤给出 `[/]` 操作引导)、`HandleSecondaryTreeOrBackHotkey`(L2924 `B` 键在统一技能树上切换潜质区/主动技能区) 与 `HandleFindUnlockableHotkey`(L2185 `U` 键随当前焦点区分潜质与主动技)；新增 `GetUnlockedSkillIds`/`GetOwnedEquipmentIds`/`IsSkillPrereqMet`/`FormatSkillPrereqNames`/`DescribeActiveSkillLockReason`/`IsDedicatedEquipmentSlotBlocked`/`IsEquipmentPrereqMet`/`FormatEquipmentPrereqNames`/`DescribeEquipmentLockReason` 统一修正 `CollectPassiveSkillNodes`、`CollectActiveSkillNodes`、`CollectEquipmentTreeNodes`、`BuildPassiveQuickSummaryText`、`BuildCrossTabActiveSkillHint`、`BuildCrossTabPassiveSkillHint` 及 `JumpOrReport*`，并保留 `SP=0` 但前置已通的潜质节点。
+  * `FocusNavigator.cs`: `TryGetDisabledPopupButtonReason`(L2117) 接入 `PassiveSkillNodeObject`、`EquipmentPopupObject` (`characterEquip.IsEquiped(Equipment)`) 与 `SkillPopupObject`，打开锁定弹窗聚焦禁用按钮即刻播报具体前置名称、成就商店或专属部位锁定原因。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`)、`validate_strings.py` (`nav=30, msgs=615`, UTF-8 JSON 合法/无重复键, `.ps1` BOM=`True`)、`Export_Release_Package.bat` (`ShamblesAccess_Release.zip` 38.53 MB)、`启动Shambles无障碍版.bat --check` 退出码 0（实际数值与最终复检一致）。
+
+
+
+### [2026-11-14] 17 | 修复角色改名冲突与新冒险误报“已确认名字：马修” & 完整支持区域内部商店 (InsideAreaShopController)
+- 现象: (1) 创建角色弹窗 (`NameInputPopup`) 仍无法正常进入输入与改名保存，且新冒险过程频繁误报 `已确认名字：马修`；(2) 探索事件进入区域内部商店时 `F1`/`F2` 与焦点列表泄漏背景剧情/牌堆按钮（`查看物品`/`卡牌`/`10`），光标错位至 `第 15/16 项：购买，按钮`，商品选中与购买无反馈。
+- 逆向根因 (`GameAssembly.dll` + `level2`/`level4`):
+  * 改名弹窗 (`NameInputPopup` + `GameManager`): `NameInputPopup` 挂于常驻启用的 `Name Input Button` (`activeSelf==true`), `NameInputPopup.Start` (`0x1804841BF`) 赋值给静态 `GameManager.currentNameInputPopup`; `GameManager.Update` (`0x1804E4EC0`) 对全局 `Return` 无条件调用 `confirmButton.onClick`, 对 `KeyCode.C` 打开角色栏、`Esc`/`Backspace` 触发 `ClosePopup()`/`Back()`, 破坏打字并引发持续误确认；此外 `NameInputPopup.InputName` 只在角色初始化与切换立绘时触发, 并非用户确认改名；`NameCloseButton` 为 `Name Input Popup` 子级 0 的全屏 `PopupClose` 遮罩按钮。
+  * 区域商店 (`InsideAreaShopController` / `InsideAreaShopItemObject`): `ShopPopup` 打开时从 `localScale=(0,0,0)` 做 `0.3s` DOTween 缩放导致 `IsStrictlyVisible` 全盘失效与背景层泄漏；真实点击回调为 `InsideAreaShopItemObject._Start_b__23_0` (选中商品)、`InsideAreaShopController._Start_b__29_0` (购买)、`InsideAreaShopController._Start_b__29_1` (结束购物并退场), 原先钩挂 `SelectItem` 与 `PurchaseItem` 与实际按钮路径脱节；`SceneAndPopupMonitor` 缺少商店专属摘要分支导致读取底层 `SentenceController` 与零散 `TMP_Text`。
+- 改码细节:
+  * `ShamblesAccessModule.cs`: 移除 `NameInputPopup.InputName` 误钩, 新增 `NameInputPopup._InitializeButtons_b__14_0` -> `Postfix_NamePopupOpen`, 并新增 `GameManager.Update` Harmony Prefix/Postfix (编辑输入框期间整帧阻断 `GameManager.Update`, 非编辑态按 `Return` 时暂存并置空静态 `GameManager.currentNameInputPopup` 再恢复)；商店钩子改为 `_Start_b__23_0`、`Prefix_ShopBuy`/`Postfix_ShopBuy` (`_Start_b__29_0`) 与 `Postfix_ShopExit` (`_Start_b__29_1`), 并注册 `_story.FilterShopFocusEntries`。
+  * `GenerationAndMaintenanceHandler.cs`: 新增 `OnNamePopupOpened` (`L281`) 播报当前姓名并首焦输入框, 限定 `HandleNamePopupUpdated` (`L316`) 仅在 `Generation` 场景触发。
+  * `FocusNavigator.cs`: `IsExplicitBackdropObject` 过滤 `nameclosebutton`; `ComputePopupPriorityBoost` 去掉 `NameInputPopup` 对父级 `PopupClose` 判定的冗余依赖并将活动商店子级锁定至 Tier 2; `TryCloseActiveModalWithoutStack` 补齐 `NameInputPopup` 退出复焦与商店 `Esc` 调 `endButton`; `BeginEditingTextField` 显式调用 `SetSelectedGameObject`、`TryFinishOrCancelEditingTextField` 与 `IsEditingTextField` 增加 `_editingStartedFrame + 2` 激活宽限并校验当前 `TMP_InputField.isFocused`; 新增 `IsShopNodeReachable`, 重写 `CollectInsideAreaShopItems` (全覆盖子级 `Selectable`、保留售罄项可读原因、附加选中卡牌详情并设 `SortGroup=0/1/2` 排序)、`TryGetDisabledPopupButtonReason` 商店购买禁用明细 (`未选中`/`已售罄`/`金币不足`)、`DescribeShopItem` (当前选中/售罄/折扣/成本/缺钱标记) 与 `TryGetSemanticControlName` (`buyButton` 附带目标商品名与价格)。
+  * `StoryAndExplorationHandler.cs` & `SceneAndPopupMonitor.cs`: 新增 `FindActiveShopController` / `IsInsideAreaShopActive` / `IsInsideAreaShopTopModal` / `FilterShopFocusEntries` / `BuildActiveShopSummary`, 实现精确进店人数卡装分类播报、商品点击播报、`OnShopBeforeBuy`/`OnShopAfterBuy` 成交花费与失败原因判定、退场总结，并在 `ReadFullCurrentScreen` (`F1`) 与 `ReadScreenPromptTextsOnly` (`F2`) 拦截背景对话与散碎 `TMP_Text`。
+  * `ShamblesAccess\strings.json`: 新增 25 条 `name_popup_open_fmt`、`shop_*` 本地化键。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`)；Python 验证脚本通过 (`messages=646, nav=30, meta=4`, 新增 25 键与占位符无误、无修改侧硬编码中文)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (38.54 MB，校验不含 `AGENTS.md` / `REVERSE_NOTES.txt`)；`启动Shambles无障碍版.bat --check` 退出码 0；待用户进游戏实测。
+
+
+
+### [2026-11-14] 18 | 核验并补全卡牌属性分类（力量卡等）与词条说明（含穿透、装备词条及折叠词条按钮）
+- 现象: 用户贴出更早版本的旧朗读输出（`受伤的凯伦`：`固定卡组卡牌...获得1轮的穿透，给敌人造成4伤害...`）询问“穿透等词条效果”和“力量/敏捷/智力/体力卡牌类型”是否已解决。
+- 逆向与全链路排查 (`GameAssembly.dll` + `Assembly-CSharp.dll` + `game_data.exlix` + `zh_CN.json`):
+  * 确认两项核心能力**此前均已实现**: `CardDao.GetCard @ 0x180322930` / `CardDao.GetBattleCard @ 0x180321CE0` 填充 `cardFactionEnum(+0x5C)` 与 `buffIndexList(+0x70)`, `BuffDao.GetBuff @ 0x180320590` 在非战斗界面也可通过当前语言查 `buff`/`buff_name`/`buff_description`（如 `card 606 受伤的凯伦` 含 `buff 3 穿透`；`TextParser` 0x1805236D0 与 `CardObjectUI.Init @ 0x1804FDF60` 将 `NORMAL/IMPERIAL/ALL` 映射为 `力量卡` 等四类）。`GameLocale.CardStatTypeName`、`FocusNavigator.FormatBuffListDescriptions`/`DescribeCardData`、`BattleHandler.DescribeBattleCard` 及 `SceneAndPopupMonitor.AppendCollapsedPopupBuffDescriptions` 均已纳入输出。
+  * 顺查全端残余盲区发现 3 处不一致: (1) `CardDescriptionBox.buffBoxButton` 仅报“切换词条与状态说明（开启/关闭）”，未附带 `buffIndexList` 词条说明；(2) `FocusNavigator.cs`、`BattleHandler.cs`、`GenerationAndMaintenanceHandler.cs`、`StoryAndExplorationHandler.cs` 共 6 处装备槽位/指标明细仍只调用 `RichTextCleaner.StripAllTags(eq.effectDescription)`，遗漏 `ParsePlainDescriptionText` 与 `FormatBuffListDescriptions(eq.buffIndexList)`（库中 72 件装备携带 `equip_buff_index_list`）；(3) `BattleHandler.cs` 中 3 处 `Buff.Description` 仍使用 `StripAllTags` 而非 `ParsePlainDescriptionText`。
+- 改码细节:
+  * `FocusNavigator.cs`: 新增共享辅助 `FormatKeywordToggleButtonLabel`(L3494) 与 `FormatEquipmentSlotDetail`(L3601)，统一 `InsideAreaEquipmentControl`/`CardListInfoPanel`/`CardDescriptionBox.buffBoxButton`(L3864)/`EquipmentInfoPopup`(L4278)/`SkillInfoPopup`(L4296) 的词条开关按钮与两处装备槽位明细，并改用 Unity 安全 `!= null` 判空；重构 `DescribeEquipmentData`(L3611) 复用 `AppendEquipmentEffectParts`。
+  * `BattleHandler.cs` (L1064/L1278/L1422/L1846)、`GenerationAndMaintenanceHandler.cs` (L849/L1291)、`StoryAndExplorationHandler.cs` (L1254): 装备槽位明细统一改为 `FocusNavigator.FormatEquipmentSlotDetail(eq)`；战斗 Buff 描述改用 `FocusNavigator.ParsePlainDescriptionText`。
+- 验证结果:
+  * `Build_HotReload.bat`、`validate_strings.py`、`Export_Release_Package.bat`、发布包白名单核验及 `启动Shambles无障碍版.bat --check` 全部重新执行通过。
+
+### [2026-11-15] 19 | 修复 SQLite 读取器泄漏卡顿、区域内部商店 buyButton 播报与全端 F 分类过滤
+- 现象: `InsideAreaShop` 打开/交互累计严重卡顿 (`1.64s -> 8.89s`)；`buyButton` 在未选/售罄/买不起/免费时播报不明确；需要把 `F` 分类过滤推广到商店、删卡、探索及主菜单界面。
+- 根因与逆向依据 (`GameAssembly.dll` + `Assembly-CSharp.dll`):
+  * `SQLiteManager.SelectQuery @ 0x1804ED790` 将打开的 `ExlixDataReader` 滞留在 `SQLiteManager.readerList` 直至切场景释放；高频轮询 `PlayerInfoDao.GetPlayerInfo()` / `SkillDao.GetPassiveSkill` / `PlayerUnlockListDao` 造成 O(N^2) 累加卡顿。
+  * `InsideAreaShopItemObject` 的商品类别枚举字段为 `itemTypeEnum`（`ENUM_INSIDE_AREA_SHOP_ITEM_TYPE.EQUIPMENT`/`CARD`），`itemType` 实为 `TMP_Text`。
+- 改码细节:
+  * 卡顿消除: `RichTextCleaner.cs` (`ResolvePlayerName` L30) 改用 `PlayerInfoDao.GetPlayerRawInfo()`；`FocusNavigator.cs` 新增单轮 `BeginRefreshCaches`(L2798)/`EndRefreshCaches`(L2821)/`GetCachedPlayerRawInfo`(L2921)，`CanReuseItemsForTarget`(L463) 同场景复用 TTL 扩至 `1800ms`，`CollectInsideAreaShopItems`(L1711) 仅查询一次 `playerGold` 传入 `DescribeShopItem`(L3409)；`StoryAndExplorationHandler.cs` (`GetShopPlayerGold` L817) 优先解析 UI `currentGoldText` 并以 `GetCachedPlayerRawInfo` 回退；`GenerationAndMaintenanceHandler.cs` 新增 `_passiveSkillStatsCache`/`_passiveSkillAdjCache`/`_passiveSkillMissingIds` 与单轮 `_cachedUnlockedSkillIds`/`_cachedBaseOwnedEquipIds`/`_cachedPassiveNodesInPass`（`GetCachedPassiveNodesInScene` L498、`TryGetCachedPassiveSkillMeta` L1623、`GetCachedPassiveAdjIds` L1679、`GetUnlockedSkillIds` L3484、`GetOwnedEquipmentIds` L3566 等）。
+  * `InsideAreaShop` buyButton 明细: `FocusNavigator.TryGetSemanticControlName` (`L3951+`) 区分未选中 (`shop_buy_no_selection_fmt`)、已售罄 (`shop_buy_sold_out_fmt`)、余额不足 (`shop_buy_target_unaffordable_fmt`)、付费可买 (`shop_buy_target_fmt`) 与免费 (`shop_buy_target_free_fmt`)。
+  * 全端 `F` 分类过滤: `StoryAndExplorationHandler.cs` (`DetectStorySurface` L471 / `TryHandleStoryOrShopHotkey` L555 / `FilterStoryOrShopFocusEntries` L604) 覆盖 `InsideAreaShop`(5 档)、`DeleteCardPopup`(4 档)、`ExplorationMain`(4 档，含 `_exploreDeckCardIds` 追踪)；`MetaMenusAndMapHandler.cs` (`DetectMetaSceneSurface` L366 / `TryHandleMetaHotkey` L434 / `FilterMetaFocusEntries` L481) 覆盖 `AchievementShop`(4 档)、`DlcShop`(4 档)、`Collection`(3 档)、`AreaSelection`(4 档)；`ShamblesAccessModule.cs` 注册 `PostLayerFilters`(L51-52) 与热键分发(L163-164)；`strings.json` 新增 33 键 (`nav=30, msgs=679`) 并更新 `Shambles无障碍使用说明.txt`(L53-64)。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 警告, 0 错误`)、Python JSON/BOM 校验 (`nav=30, msgs=679, missing=[], bad_fmt=[], bom_bad=[]`)、`Export_Release_Package.bat` + `ShamblesAccess_Release.zip` 白名单核验及 `启动Shambles无障碍版.bat --check` 通过；待游戏内 `F5` 实机检验。
+
+
+### [2026-11-15] 20 | 修复 InsideAreaShop 及 Meta 菜单 F 键被常驻空白层拦截与商店装备被 cardData 空壳误判
+- 现象与排查 (`worker.log` 07:37-07:38 + `BepInEx\LogOutput.log` + `Shambles_Data\level0..11` `UnityPy` 扫描):
+  * `worker.log` 实测 `InsideAreaShop` 卡顿已消除（焦点切换约 `0.17s`）且 `buyButton` 播报生效，但 `F` 键无响应且商店 6 件装备误读为`卡牌：，攻击，力量卡，费用 0`、进店报`卡牌 14 张、装备 0 件`。
+  * `UnityPy` 实查场景: `TutorialController` 的 `tutorial` 在 `level2/3/4/5/6/10` 常驻 `m_IsActive=1` (`InsideAreaLayer_PC/tutorial(act=True)`)，仅子图片/文本框显隐；`DlcShopPurchaseProductPopupManager` 的 `UnlockContentsPopup` 在 `level11` 常驻 `m_IsActive=1`；`EventHintPopup`/`ButtonPopup`/`AlertPopup` 关闭时保持 `act=False`。原 `HasGlobalOverlayBlocker` / `HasGlobalOrCommonOverlayBlocker` / `HasBlockingMetaPopup` 仅检根节点激活与可见性，导致恒真拦截 `F` 键与 `IsInsideAreaShopTopModal`。
+  * `InsideAreaShopItemObject` 在 IL2CPP 下即便为装备（如 `侦察队夹克`），Unity 序列化的 `cardData` 仍是非空空壳（`Name=""`、`Index=0`），原 `item.cardData != null` 优先判定导致装备被判作卡牌。
+- 改码细节:
+  * `TutorialAndOverlayHandler.cs` (598 行): 新增 `IsTutorialOverlayActive`(L421) / `IsTrailerOverlayActive`(L423) 复用 `FindActiveTutorial`(L425) / `FindActiveTrailer`(L582)。
+  * `StoryAndExplorationHandler.cs` (1887 行): `HasGlobalOverlayBlocker`(L396) 改用 `TutorialAndOverlayHandler.IsTutorialOverlayActive` / `IsTrailerOverlayActive` 并保留 `HasVisibleUnlockPopup`；新增 `IsNonEmptyShopCard` / `IsNonEmptyShopEquipment` / `TryResolveShopItemKind`(L852)，更新 `FilterStoryOrShopFocusEntries`(L592)、`GetShopItemShortName`(L887) 与 `ComputeShopCounts`(L930)。
+  * `FocusNavigator.cs` (4593 行): `DescribeShopItem`(L3409) 改用 `StoryAndExplorationHandler.TryResolveShopItemKind`、`IsNonEmptyShopCard` 与 `IsNonEmptyShopEquipment`，装备项正确走 `DescribeEquipmentData`。
+  * `MetaMenusAndMapHandler.cs` (1891 行): 新增 `HasActiveDlcPurchasePopup`(L292) 检查 `currentPopup`/`blockInputImage` 可见性，更新 `HasGlobalOrCommonOverlayBlocker`(L307)、`HasBlockingMetaPopup`(L338) 与 `TryHandleMetaHotkey`(L440)。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `0.85s`)；Python 校验通过 (`nav=30, msgs=679, meta=5, missing=[], bad_fmt=[], bom_bad=[], ps1_count=2`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项，含 `ShamblesAccess.Module.dll` 与 `strings.json`，`disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）；待游戏内 `F5` 热加载或重启实机检验。
+
+
+### [2026-11-15] 21 | 修复主菜单「更改难度」(DifficultyPopup) 仅剩「关闭弹窗 (1/1)」的问题
+- 现象与排查 (`worker.log` 08:32 + `Shambles_Data\level1` `UnityPy` + `GameAssembly.dll` 反汇编):
+  * `worker.log` 主菜单含 `放弃探索`/`继续探险`，点开 `难度选择` 进入 `更改难度` 后聚焦 `关闭弹窗，按钮，第 1/1`。
+  * `GameAssembly.dll` 实查: `SelectedDifficultyPopup.OnEnable @ 0x180503550` 检查存档进行中标志 (`[SaveManager+0x100] != 0`)，激活 `difficultyChangeWarningText` 写入 `"探索进行中无法更改难度"` 并置 `button.interactable = false`；`DifficultyPopupButtonLocker.Start @ 0x1804fef40` 亦在未达成 `0x26b1` 时禁用 `Reality(2)`/`Desperate Reality(3)`。
+  * 原 `FocusNavigator.CollectDifficultyCards`(L1833) 将按钮 `coveredGoIds.Add` 后又因 `!btn.IsInteractable()` 直接 `continue` 跳过全部 4 张难度卡，使弹窗仅剩右上角 `CloseButton` (`1/1`)。
+- 改码细节:
+  * `strings.json`: 新增 `difficulty_choice_current_fmt` 与 `difficulty_card_selected_fmt` (`nav=30, msgs=681`)。
+  * `GameLocale.cs` (443 行): 新增 `DifficultySummaryDescription`(L336) 与 `DifficultyRuleDescription`(L341) 读取 `DifficultyDescriptionString` / `DifficultyDescriptionStringList`。
+  * `FocusNavigator.cs` (4665 行): 新增 `GetDisabledDifficultyCardReason`(L1833)；`CollectDifficultyCards`(L1854) 保留不可交互难度卡（`sortGroup=0, sortOrder=(int)sd.difficulty` 保证 4 卡在 `CloseButton` 之前）、标出当前已选、附带激活态 `DifficultyPopupButtonHelpPopupOpener` 的难度修饰规则与禁用原因；`TryGetDisabledPopupButtonReason`(L2405) 接入 `SelectedDifficultyPopup`；`ComputePopupPriorityBoost`(L2640) 移除 `DifficultyPopup` 的 `isMainMenu` 限制；`TryGetSemanticControlName`(L3906) 为主菜单 `DifficultyPopupButton` 附加当前难度名。
+  * `SceneAndPopupMonitor.cs` (877 行): `AppendCollapsedPopupBuffDescriptions`(L723, L759) 为 `DifficultyPopup` 收集不重复的激活禁用提示（如 `"探索进行中无法更改难度"`）以在弹窗打开时一并播报。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.92s`)；Python 校验通过 (`nav=30, msgs=681, meta=5, missing=[], bad_fmt=[], bom_bad=[], ps1_count=2`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项，含 `ShamblesAccess.Module.dll` 与 `strings.json`，`disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`。
+
+
+### [2026-11-15] 22 | 修复成就商店 F 误判弹窗拦截与全部分类商品显示不全/初始装备槽缺失
+- 现象与排查 (`Shambles_Data\level10` 场景与原生逻辑核对):
+  * 成就商店中按 `F` 误报“请先关闭当前弹窗后再切换分页”，且`牌组`等分类仅见少数条目（例如焦点总计 13 项：6 分类标签 + 3 项可买卡组 + 艾里克 + 3 UIBar）。
+  * 根因 1：`level10` 基础画布自带非零 `sortingOrder`（`ShopCanvas=6`、`UIBar Canvas=11`、`EricCanvas=90`、`PopupCanvas=0`），`FocusNavigator.BuildEntry` 按 `modalBoost * 10000 + sortOrderCanvas` 计算 `LayerPriority`，而 `MetaMenusAndMapHandler.TryHandleMetaHotkey` 误判 `e.LayerPriority > 0`（而非 `>= 10000`），导致恒将常驻画布当成阻塞弹窗拦截 `F`；此前亦缺少 `StartingEquipmentPopup` 的阻塞/层级/播报接入，且用户先前回合尚停留在 Entry 20 修复常驻空白 `InputBlockImage` 前加载的旧 DLL。
+  * 根因 2：`AchievementItemObject.itemButton` 对未解锁(`lockedImgae`)、需DLC(`needPurchaseImage`)与已购(`soldOutImage`)条目仍保持 `interactable=true` 以供点击弹窗查看 `requirementText`/详情，但原 `CollectAchievementShopItems` 全部 `continue` 丢弃，且跳过已满级 `AchievementAssistAbility` 与`初始装备`页 6 个 `StartingEquipmentButton`；另 `AchievementShopItemGenerator.RefreshItems` 仅 `cat==1`(Explorers)触发，其余分页为面板显隐。
+- 改码细节:
+  * `ShamblesAccess\strings.json` (923 行, `messages=704, nav=30`): 新增 `equip_wear_target_fmt`、`meta_shop_status_*`、`meta_shop_inspect_fmt`、`meta_shop_purchased_fmt`、`meta_shop_pool_owned_fmt`/`full`、`meta_shop_roll_cost_fmt`、`meta_shop_start_equip_*`、`meta_shop_cat_none`、`meta_shop_summary_*`、`shop_assist_maxed_fmt`/`unaffordable_fmt`。
+  * `ShamblesAccessModule.cs` (747 行): `ApplySafePatches`(L257) 补勾 `StartingEquipmentPopup.Init` -> `Postfix_StartingEquipInit`(L591) 触发打开播报。
+  * `FocusNavigator.cs` (4686 行): `TryGetDisabledPopupButtonReason`(L2312) 接入 `StartingEquipmentPopup`(`alertText`) 与 `AchievementShopButtonLocker`(`warnigText`)；`ComputePopupPriorityBoost`(L2559) 为成就商店 `StartingEquipmentPopup` 补 Tier 2 提权；`TryGetSemanticControlName`(L3805) 放开 `StartingEquipmentPopup` 语义标签至跨场景生效。
+  * `MetaMenusAndMapHandler.cs` (2359 行): `HasBlockingMetaPopup`(L340) 加入 `StartingEquipmentPopup`；`TryHandleMetaHotkey`(L443) 修正弹窗判别 `e.LayerPriority >= 10000`(L466) 并新增成就商店 `[`/`]` 切分页 `TrySwitchAchievementCategory`(L985)（配合 `OnAchievementShopRefreshed` L218 `_achShopRefreshSeq` 防重报/漏报）；新增 `EvaluateAchievementItemObject`(L1028)、`EvaluateAchievementAssistAbility`(L1148)、`EvaluateStartingEquipmentShopButton`(L1206) 供 `CollectAchievementShopItems`(L1301) 与 `F1` 摘要 `BuildAchievementShopSummary`(L2101) 共用，完整呈现可买/积分不足/未解锁/需DLC/已购/已满级及初始装备槽(`AchievementShopDao`)。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.47s`, 输出 `ShamblesAccess.Module.dll` `547328` 字节)；Python 全端校验通过 (`messages=704, nav=30, Missing keys=[], Placeholder mismatches=[], PS1 files checked=2, Bad BOM=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项, `disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）。待游戏内按 `F5` 热重载（或重启游戏）实测。
+
+
+### [2026-11-15] 23 | 补全创建探险者形象选择弹窗 (GenerationPortraitPopup) 未解锁展示、预览朗读与禁用原因
+- 逆向依据 (`Shambles_Data\level2` + `GameAssembly.dll`):
+  * `GenerationPortraitPopup.InstantiatePortraits @ 0x18046c1d0`、`OnEnable @ 0x18046c500`、`DrawUI @ 0x18046bcd0` 与 `GenerationPortraitObject._Init_b__0 @ 0x18046f9b0`：`DrawUI` 无论 `Portrait.isUnlocked` 真假都会填充称号/属性/特质/简介，并在未解锁时将 `characterNotUnlockedText` 设为 `Portrait.unlockRequirementText`、置 `characterSelectionButton.interactable = false`；且场景 `level2` 中 `'Character Not Unlocked Text'` 初始 `m_IsActive=0`。
+  * 原 `GenerationAndMaintenanceHandler.CollectPortraits` 直接跳过 `!unlocked`/`!btn.IsInteractable()` 形象，且未挂钩 `DrawUI` 预览朗读与 `characterSelectionButton` 禁用原因。
+- 改码细节:
+  * `ShamblesAccess\strings.json` (924 行, `messages=705, nav=30`): 新增 `gen_portrait_preview_fmt`。
+  * `ShamblesAccessModule.cs` (754 行): `ApplySafePatches`(L252-254) 挂钩 `GenerationPortraitPopup.OnEnable`(Prefix/Postfix L590-591 防开窗重播) 与 `GenerationPortraitPopup.DrawUI`(Postfix L592)。
+  * `GenerationAndMaintenanceHandler.cs` (4057 行): 提取共享 `AppendPortraitDetailParts`(L266)，新增 `OnGenerationPortraitPopupEnable`(L296) 与 `OnGenerationPortraitPreviewed`(L316) 在弹窗内点选任意形象时即时朗读预览/解锁条件/属性特质；`CollectPortraits`(L975) 保留未解锁形象及条件提示。
+  * `FocusNavigator.cs` (4699 行): `TryGetDisabledPopupButtonReason`(L2378) 新增 `GenerationPortraitPopup.characterSelectionButton` 禁用原因读取（取 `characterNotUnlockedText?.text` 并回退 `clickedPortrait?.unlockRequirementText`）。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.45s`, 输出 `ShamblesAccess.Module.dll` `548864` 字节)；Python 校验通过 (`messages=705, nav=30, Missing keys=[], Placeholder mismatches=[], PS1 files checked=2, Bad BOM=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项, `disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`。
+
+
+### [2026-11-15] 24 | 修复选择角色形象弹窗内所有形象被顶层过滤丢弃及重复关闭按钮/误报提示确认
+- 现象与排查 (`ShamblesAccess\worker.log` 09:49 + `Shambles_Data\level2` `UnityPy` 场景转储 + `GameAssembly.dll` 核对):
+  * 用户在「创建探险者」第 1 步点击 `选择角色形象，按钮，第 4/5` 后，开窗播报 `提示确认：探险者，第三探险队队长，勋，10，3，0...`，且焦点列表仅剩 `1/3 关闭弹窗`、`2/3 关闭弹窗`、`3/3 探险者选择`，完全找不到任何形象条目。
+  * 根因 1：`GenerationAndMaintenanceHandler.CollectPortraits` 为 `GenerationPortraitObject` 传了 `modalBoostOverride: 0`（LayerPriority=0），而 `FocusNavigator.ComputePopupPriorityBoost`(L2592) 判 `GenerationPortraitPopup` 为 Tier 2（>=20000），导致 `RefreshItems` 过滤 `maxBoost==2` 时将所有形象条目全数丢弃。
+  * 根因 2：`level2` `Portrait Popup` 下全屏遮罩名为 `'Background Button'`（带空格），绕过 `FocusNavigator.IsExplicitBackdropObject` 的无空格 `'backgroundbutton'` 与 `IsBackdropButton` 的 `IsCloseLabel` 短路，与 `PortraitCloseButton` 重复出现两个 `关闭弹窗`。
+  * 根因 3：`Portrait Popup` 含非激活子物体 `ButtonPopupWithoutCanvas`（带 `ButtonPopup`），致 `SceneAndPopupMonitor.ResolvePopupHint` 的 `GetComponentInChildren<ButtonPopup>(true)` 抢先于 `GenerationPortraitPopup` 匹配并误报“提示确认”，同时 `CollectPopupTexts` 裸扫出属性数字 `10, 3, 0`；且点击形象/`探险者选择` 后 `ActivateCurrentCore` 的 `已选择：...` 会以 `interrupt=true` 截断预览/当前形象播报。
+- 改码细节:
+  * `GenerationAndMaintenanceHandler.cs` (4107行): 提取 `ResolvePortraitDisplayName` 与 `BuildPortraitPopupOpenBody`(L310)；`OnGenerationPortraitSelected`(L332)/`OnGenerationPortraitPreviewed`(L348) 调用 `SuppressNextActionEchoIfActivating()` 并标记 `_portraitPreviewSpokenInClick`；`CollectPortraits`(L1005) 改为实例方法、移除 `modalBoostOverride: 0`（自动继承 Tier 2）、按 `GetSiblingIndex()` 排序（`sortGroup=0`）、补充自定义点击激活防重读及锁定 `disabledReason`。
+  * `FocusNavigator.cs` (4720行): `PickDefaultFocusIndex`(L418) 优先聚焦 `FocusKind.PortraitItem`；`CollectStandardSelectables`(L2228+) 将 `GenerationPortraitPopup.characterSelectionButton` 排于 `sortGroup=1`、关闭按钮排于 `sortGroup=2`；`FormatEntrySpeech`(L2533) 对禁用 `PortraitItem` 不再误追加 `(当前已选中)`；`IsExplicitBackdropObject`(L3409) 纳入 `"background button"` 与 `"popup background button"`。
+  * `SceneAndPopupMonitor.cs` (893行): `ResolvePopupHint`(L305) 通过 `MatchPopupHint`(L310) 优先匹配直属及激活子级后再兜底非激活子级；`CollectPopupTexts`(L720) 为 `GenerationPortraitPopup` 转调 `BuildPortraitPopupOpenBody`。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `0.83s`, 输出 `ShamblesAccess.Module.dll` `550400` 字节)；Python 校验通过 (`messages=705, nav=30, Missing msg/nav keys=[], PS1 count=2, Bad BOM=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项, `disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）。待游戏内按 `F5` 热重载或重启实测。
+
+
+### [2026-11-15] 25 | 全端卡牌朗读顺序调整：所有卡牌均直报卡名，状态/操作提示统一后置
+- 现象与需求:
+  * 用户反馈整备背包/出战卡组及各界面卡牌列表在卡名前带有“背包卡牌（回车加入出战卡组）：”“卡牌：”“手牌：”等前置字样，快速上下键浏览时无法第一时间听到牌名，要求移除所有卡名前缀并将位置与操作提示移到效果/词条介绍之后。
+- 改码细节:
+  * `FocusNavigator.cs` (4722行): `DescribeCardData`(L3687+) 移除 `card_fmt`（“卡牌：”）前缀，首项直接输出卡牌名；`DescribeShopItem`(L3526+) 将 `shop_tag_selected`（当前选中）与 `shop_sold_out`（已售罄）后置至商品名称、效果、折扣及价格之后。
+  * `BattleHandler.cs` (1860行): `DescribeBattleCard`(L1612+) 移除 `battle_hand_card_fmt`（“手牌：”）前缀，首项直接输出卡牌名（行动力不足提示保持在末尾 `suffix_ap`）。
+  * `GenerationAndMaintenanceHandler.cs` (4107行): `CollectMaintenanceDeckCards`(L1516+) 调整为 `{cardDesc}[，数量 {count}]，{zoneTag}`，将 `deck_bag_zone` / `deck_fixed_zone` / `deck_active_zone` 统一后置到名称与效果介绍最后。
+  * `ShamblesAccess\strings.json` (924行): `achieve_card_item_fmt`(L638) 改为 `"{card}，可选卡牌（{state}）"`。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.84s`, `ShamblesAccess.Module.dll` `550400` 字节)；Python 校验通过 (`messages=705, nav=30, Missing msg/nav keys=[], PS1 count=2, Bad BOM=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.55 MB`, `327` 项, `disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）。待游戏内 `F5` 热重载或重启实测。
+
+
+### [2026-11-15] 26 | 修复成就商店辅助强化误报已满级、弹窗重复关闭/缺分语序及商品重复标签/韩文隐藏占位
+- 逆向依据 (`GameAssembly.dll` + `Shambles_Data\level10` 场景核对 + `Assembly-CSharp.dll`):
+  * 辅助强化 `AchievementAssistAbility.Start`/`UpdateUI`/`<Start>b__13_0 @ 0x180314880`：`Start` 预设 `purchaseLimitText.text="已达到购买上限"`；未满级时 `UpdateUI` 仅 `purchaseLimitText.gameObject.SetActive(false)` 而不清空文本且保持 `purchaseButton.interactable=true`，点击 `<Start>b__13_0` 见积分不足直接静默返回。原 `EvaluateAchievementAssistAbility` 未检查 `activeInHierarchy`，致未满级条目全部误报“已达到购买上限（已满级）”、计入已满且点击误报“已升级辅助强化”。
+  * 成就商店四类详情弹窗（`level10` `EquipmentPopup`/`SkillPopup`/`ExplorerPopup`/`CardDeckPopup`）：均含仅存 `level10` 的遮罩对象 `PopupCloseButton`（`Global Volume`）及同级 `CloseButton`，致弹窗内重复出现两个“关闭弹窗”；且弹窗 `alertText` 统一以 `string.Format("{0} {1}", missing, CommonDefineString.NotEnoughAchievementPointString)` 生成 `"10 成就点数不足"`，`EquipmentPopup`/`SkillPopup` 的 `descriptionText` 以 `"- 装备：..."` 换行列表拼接。
+  * 商店列表项 `AchievementItemObject.InitObject @ 0x180666A00`：装备/技能(case 0/1) 将 `itemTitle.text` 设为 `CommonDefineString.EquipmentString`（与 `itemType.text` 同为`"装备"`），探险卡组(case 2) 关闭 `itemTitle`（留预制韩文 `"벙커의 덩치"`）。
+- 改码细节:
+  * `ShamblesAccess\strings.json` (932行, `messages=713, nav=30`): 调整 `shop_assist_fmt` 与 `shop_assist_unaffordable_fmt` 移除 `{limit}` 并规范成就点文案；新增 `shop_assist_unaffordable_click_fmt`、`shop_assist_maxed_click_fmt`、`shop_assist_purchase_failed_fmt`、`shop_not_enough_points_fallback`、`shop_not_enough_points_diff_fmt`、`shop_popup_equips_list_fmt`、`shop_popup_equip_item_fmt`、`shop_popup_equips_detail_fmt`。
+  * `MetaMenusAndMapHandler.cs` (2626行): 新增 `CleanActiveText`/`AddUniquePart` 应用于 `EvaluateAchievementItemObject`(L1032)（跳过未激活 `itemTitle`/`itemType` 并对名称/标题/类型去重）与 `EvaluateAchievementAssistAbility`(L1149)（按 `purchaseLimitText.activeInHierarchy` 判满级）；`CollectAchievementShopItems`(L1303) 对辅助强化禁点已满级项，并按 `purchaseCount`/`currentPointText` 前后对比区分升级成功/满级/积分不足；新增 `NormalizeAchievementAlertText`(L2403)、`CleanShopBulletLines`(L2428)、`BuildAchievementShopPopupBody`(L2447)、`CollectAchievementEquipmentPopupInspectables`(L2563)（在弹窗内提供逐件或汇总可聚焦装备详情，经 `FocusNavigator.FormatEquipmentSlotDetail` 输出属性与效果）。
+  * `FocusNavigator.cs` (4735行): `AppendInfoInspectable`(L1983) 开放为 `internal`；`TryGetDisabledPopupButtonReason`(L2332+) 通过局部 `TryMatchAchAlert` 统一归一化四类成就商店弹窗缺分原因；`IsExplicitBackdropObject`(L3421) 纳入 `goLower == "popupclosebutton"` 过滤遮罩。
+  * `SceneAndPopupMonitor.cs` (896行): `AppendDistinctTextLines`(L705) 调用 `NormalizeAchievementAlertText`；`CollectPopupTexts`(L720) 优先调用 `BuildAchievementShopPopupBody`。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `3.44s`, 输出 `ShamblesAccess.Module.dll` `558592` 字节)；Python 全端校验通过 (`messages=713, nav=30, Missing keys=[], Bad placeholder syntax=[], New/edited key placeholder mismatches=[], PS1 count=2, Bad BOM=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.56 MB`, `327` 项, `disallowed=[]`, `has_mod=True, has_strings=True`)；`repowise init --yes --no-prose --no-editor-setup` 刷新索引完成 (`82` 文件, `1,459` 符号)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）。待游戏内 `F5` 热重载或重启实测。
+
+
+### [2026-11-16] 27 | 新增调试日志模式 (Shift+F12) 与修复 AreaSelection 地图漏点、焦点乱跳及返回掩体插队
+- 逆向依据 (`GameAssembly.dll` + `BepInEx\interop\Assembly-CSharp.dll`):
+  * `AreaNode.OnFadeStatusChange @ 0x180541D20`: `SUB_NODE`(1) 仅在 `zoomLevel == ZOOM_4(3)` 激活，其余缩放层级 `SetActive(false)`；`MAIN_NODE`(0) 仅在 `zoomLevel != ZOOM_4` 激活，`ZOOM_4` 时 `SetActive(false)`。原 `CollectAreaNodes` 默认忽略非激活且判 `activeInHierarchy`，导致浏览全地图地点漏掉另一缩放层级节点。
+  * `AreaNode.<Awake>b__0 @ 0x18054E7F0` & `AreaSelectionPopup.Init @ 0x180546520`: 节点按钮绑定 `<Awake>b__0` 创建弹窗并执行 `TraceTargetNode`；`AreaNode.ChangeNode @ 0x18053FE40` 维护可用/当前/已通关/未解锁状态。
+  * `AreaSelectionNodeMagnetController.FixedUpdate @ 0x1805455B0 -> MagnetAreaNode @ 0x180545610`: 地图滚动与磁吸吸附持续移动画布，触发静止鼠标指针下的其他 `Selectable.OnPointerEnter -> NotifyHoverObject` 抢占 `_index` 并发出无编号重报；且原 `AreaNodeItem` 复用 `sortGroup=1` 导致「返回掩体」(`sortGroup=1`) 插队至地图节点中间，叠加 `ScreenY/24f` 随滚动漂移。
+- 改码细节:
+  * `ModDebugLog.cs` (109行): 新增调试日志器（读 `config.json` `DebugMode`，支持 `Initialize` L18 / `Toggle` L32 / `Write` L45，写入 `ShamblesAccess\debug.log` 含 2MB 轮转 `debug.prev.log`，并同步 `IModHost.LogInfo` 至 `BepInEx\LogOutput.log`）。
+  * `ShamblesAccess\config.json` (L10) 新增 `"DebugMode": false`；`ShamblesAccess\strings.json` (934行, `messages=715, nav=30`) 更新 `metric_hotkey_help`(L610) 并新增 `debug_mode_on_fmt`/`debug_mode_off`(L931-932)；`Shambles无障碍使用说明.txt`(L30) 补充 `Shift+F12` 说明。
+  * `ShamblesAccessModule.cs` (768行): `Initialize`(L34) 接入 `ModDebugLog.Initialize`；`OnUpdate`(L131-145) 增加 `Shift+F12` 开关调试日志并立即触发 `DumpDebugSnapshot("hotkey_shift_f12")`。
+  * `FocusNavigator.cs` (4855行): 新增 `UpdateMouseMoveTracker`(L159 `>=3px` 真实鼠标位移门控) 与 `_lastKeyboardNavUtc` / `_lastProgrammaticScrollUtc`，使 `NotifyHoverObject`(L276) 忽略键盘/程序滚动画布触发的静止鼠标误悬停，并在真实鼠标悬停时带序号 `move_fmt` 播报；新增 `DumpDebugSnapshot`(L495)；`CanReuseItemsForTarget`(L559) 与 `ActivateCurrentCore`(L860) 允许经 `IsAreaNodeNavigable` 校验的跨缩放 `AreaNodeItem`；`EnsureVisibleInScrollRect`(L743) 跳过非激活节点与 `AreaSelectionController` 子控件防磁吸冲突。
+  * `MetaMenusAndMapHandler.cs` (2784行): 重构 `CollectAreaNodes`(L787) 为 `GatherAllAreaNodes`(L629 合并 `areaCtrl.NodeList` 与 `FindObjectsOfType<AreaNode>(true)` 全量采集)、`ShouldCollectAreaNode`(L666 按真实解锁/显隐字段过滤而非缩放激活态)、`IsAreaNodeNavigable`(L699)、`ComputeAreaSortOrder`(L730 `SortGroup=0` 固定序号)、`ActivateAreaNode`(L746 自动切缩放并触发点击)、`DumpAreaNodesDebug`(L771) 与 `OnAreaPopupOpened`(L183 调 `SuppressNextActionEchoIfActivating` L120)。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.62s`, 输出 `ShamblesAccess.Module.dll` `569344` 字节)；Python 字符串与 BOM 校验 (`messages=715, nav=30, PS1 count=2, Bad BOM=[]`, `config.json` 与新增/修改键校验通过)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.56 MB`, `327` 项, `disallowed=[]`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`[自检通过]`）。待游戏内实测。
+
+
+### [2026-11-16] 28 | 升级版本号至 1.0.0 并彻底优化中转站/整备购买装备 (EquipmentTree/Maintenance/Shop) 卡顿
+- 逆向依据 (`GameAssembly.dll` + `Assembly-CSharp.dll`):
+  * `PlayerInfoDao.GetPlayerInfo @ 0x1803DF230`: 每次调用会触发 `GetPlayerDeckList`/`GetPlayerBagList`/`GetPlayerStatus`/`GetPlayerBattleStatus`/`GetPlayerUnlockList` 并循环查全量 `SkillDao.GetActiveSkillInfo` 与 `EquipmentDao.GetEquipmentInfo`，单次即可向 `SQLiteManager.readerList` 滞留数十至上百个未关闭 `ExlixDataReader`。
+  * `EquipmentPopupObject.RenewInfos @ 0x1804C1740` / `SetButton @ 0x1804C1860` / `<SetButton>b__31_0..2 @ 0x1804C2760..0x1804C2DC0`: 游戏自身仅调 `PlayerInfoDao.GetPlayerRawInfo` (`0x1803E02F0`, 单条 `SelectQuery`)、`PortraitDao.GetPortraitInfo` 与 `PlayerEquipDao.GetPlayerEquipInfo`。
+- 改码细节:
+  * `ModSource\ShamblesAccess.Module\ShamblesAccess.Module.csproj`(L4): 清理重复 `<Version>` 并定版 `<Version>1.0.0</Version>`（启动器显示 `v1.0.0`、模块播报 `1.0.0`）。
+  * `FocusNavigator.cs`(4986行): 新增 `_staticEquipSlotDetailCache`(配合 `FormatEquipmentSlotDetail` L3988) 与 `_staticEquipDescCache`(配合 `DescribeEquipmentData` L4008)；新增 `IsStableListReuseScene`(L3048)/`InvalidateRuntimeDataCache`(L3066) 与 6000ms 跨刷新 DAO 快照(`BeginRefreshCaches` L3102/`GetCachedPlayerInfo` L3249/`GetCachedPlayerRawInfo` L3267)；`CanReuseItemsForTarget`(L566) 对稳定界面扩至 `12000ms` 并在 `OnUpdate` 鼠标左键抬起与 `ScheduleRescan`/`NotifyGamePopupChangedFrame` 即时失效缓存。
+  * `GenerationAndMaintenanceHandler.cs`(4323行): `CollectGenerationAndMaintenanceControls`(L584) 按场景与 `PrepSurface` 剪枝（`EquipmentTree` 仅采 `CollectEquipmentTreeNodes`）；`CollectPassiveSkillNodes`(L1112) 改为先过滤可见节点再调 `GetUnlockedSkillIds`；新增 `EnsurePortraitMetaCached`(L3762) 与 `TryGetFastEquipmentContext`(L3784, 基于 `PlayerRawInfo`+`PlayerUnlockListDao` 与 6000ms 缓存)，替换 `CollectEquipmentTreeNodes`(L1290，且单遍顺带采集已装备标记避免重复全场景扫描)、`CollectMaintenanceCurrentEquipmentSlots`(L1393)、`JumpOrReportEquipmentTree`(L2765)、`JumpOrReportEquipOverview`(L2887)、`BuildQuickActiveSkillPart`、`BuildQuickTraitPart` 与 `GetDisabledEquipmentPopupDetail`(L4258) 中的重查询；提取 `DescribeEquipmentLockReasonCore`(L4166)。
+  * `ShamblesAccessModule.cs`(790行): 补充 `EquipmentPopupObject._SetButton_b__31_0/1/2`(L289-291 -> `Postfix_EquipmentAction` L643) 与 `MaintenanceEquipmentTreeHandler.RenewInfos`(L292 -> `Postfix_EquipmentTreeRenewInfos` L648) Postfix，购买/穿脱装备即刻清缓存并调度重扫。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.53s`, `ShamblesAccess.Module.dll` `574976` 字节)；Python 校验 (`messages=715, nav=30, PS1_BOM=True, zip_count=327, has_dll=True, has_deps=True, disallowed=[]`)；`Export_Release_Package.bat` 生成 `ShamblesAccess_Release.zip` (`38.56 MB`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（横幅显示 `v1.0.0`，`[自检通过]`）。待游戏内实测。
+
+
+### [2026-11-16] 29 | 修复成就商店艾里克对话插入商品队列中间的问题 & 重新导出 v1.0.0 发布包
+- 现象: 用户在成就商店浏览牌组等商品时，`艾里克说：……`（`AchievementShopEric`）偶尔按屏幕坐标混排在商品与商品之间。
+- 改码细节:
+  * `MetaMenusAndMapHandler.cs`(2789行): `CollectAchievementShopItems`(L1461) 中为 `AchievementItemObject`(L1492)、`AchievementAssistAbility`(L1550)、`StartingEquipmentButton`(L1581) 统一设置 `sortGroup: 0`，并将 `AchievementShopEric`(L1600) 显式置后为 `sortGroup: 2, sortOrder: 10`，使全部商品连续成组、分类页签/返回位于 `sortGroup: 1`、店主台词气泡置于末尾。
+  * `FocusNavigator.cs`(4987行): `PickDefaultFocusIndex`(L540) 将 `FocusKind.AchievementShopItem` 纳入优先首焦列表。
+- 验证结果:
+  * `Build_HotReload.bat` (`0 个警告, 0 个错误`, `2.58s`, `ShamblesAccess.Module.dll` `574976` 字节, `ProductVersion = 1.0.0`)；`validate_strings.py` (`JSON_OK nav=30 msgs=715, PS1_BOM=True`)；`Export_Release_Package.bat` 重新生成 `ShamblesAccess_Release.zip` (`38.56 MB`, `327` 项, `disallowed=[]`, 内含 `dll_in_zip_bytes=574976`, `deps.json` 含 `1.0.0`)；`启动Shambles无障碍版.bat --check` 退出码 `0`（`v1.0.0`, `[自检通过]`）。

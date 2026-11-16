@@ -1,0 +1,12 @@
+{
+  "WorkerHost": "127.0.0.1",
+  "WorkerPort": 47821,
+  "AutoLaunchWorker": true,
+  "WorkerExeRelPath": "Worker\\ShamblesAccess.Worker.exe",
+  "ModuleRelPath": "Module\\ShamblesAccess.Module.dll",
+  "AutoReloadModule": true,
+  "AutoReloadPollMs": 500,
+  "HideWorkerConsole": true,
+  "DebugMode": false
+}
+
