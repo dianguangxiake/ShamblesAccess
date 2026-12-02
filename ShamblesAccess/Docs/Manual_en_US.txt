@@ -1,0 +1,95 @@
+Shambles: Sons of Apocalypse Accessibility Mod (ShamblesAccess) — User Manual (English)
+================================================================================
+
+Game: Shambles: Sons of Apocalypse
+Steam Store: https://store.steampowered.com/app/2289630/Shambles_Sons_of_Apocalypse/
+
+1. Language Support
+-------------------
+ShamblesAccess automatically follows the in-game language setting across all
+5 languages officially supported by the game:
+- Simplified Chinese (zh_CN) -> strings.json
+- Traditional Chinese (zh_TW) -> strings.zh_TW.json
+- English (en_US) -> strings.en_US.json
+- Japanese (ja_JP) -> strings.ja_JP.json
+- Korean (ko_KR) -> strings.ko_KR.json
+
+Whenever you switch language on first launch or in Settings -> Language,
+ShamblesAccess hot-reloads the matching localization immediately.
+
+2. Universal Navigation & Input
+-------------------------------
+- Up / Down Arrow: Move focus up or down across visible controls.
+- Tab / Shift+Tab: Move focus forward / backward.
+- Home / End: Jump to the first or last focusable item on screen.
+- PageUp / PageDown: Jump up or down by 10 items (ideal for skill trees / collection).
+- Left / Right Arrow:
+  * Adjust sliders (e.g., Settings volume, gold donation minigame) in real time.
+  * Switch starting decks on the Generation Deck screen.
+  * Otherwise acts like Up / Down navigation.
+- Enter / Space: Activate or toggle the focused control (or finish text input).
+- Esc: Close top popup, exit text editing, exit battle targeting, collapse sidebar,
+  or skip cutscenes.
+- 0-9 / Backspace / Delete (Bunker Keypad): Enter or erase keypad digits directly.
+
+3. Function Keys (F1 - F12 & H, Available Everywhere)
+-----------------------------------------------------
+- F1: Read full screen summary (scene name, prompts, auxiliary summary, focus index).
+- F2: Reread core text (latest story narration/dialogue, clues, or popup body).
+- F3: Read player vitals & status (HP, shield, AP, level, exp, gold, attributes).
+- F4: Read battle situation or screen overview (enemies, prep, creation, clues, minigame).
+- F5: Manually hot-reload ShamblesAccess.Module.
+- F6: Silence speech immediately.
+- F7: Pause or resume accessibility navigation takeover (does not close the game).
+- F8: Read Active Skill, Passive bonuses, and all 6 Equipment slots.
+- F9: Read Hand, Deck, Graveyard, or Bag and Active Deck breakdown.
+- F10: Read core stats, active buffs/debuffs, curses, Assist Abilities, and Faction reputations.
+- F11: Read run statistics and Collection completion progress.
+- F12 or H: Speak hotkey help summary.
+- Shift+F12: Toggle accessibility debug logging (or set "DebugMode": true in
+  ShamblesAccess\config.json). Writes details to ShamblesAccess\debug.log.
+
+4. Quick Metric Keys (Number Row 1 - 0)
+--------------------------------------
+- 1: Vitals & turn / exploration progress
+- 2: Resources (Level, Exp, Gold, Skill Points, Achievement Points, Rerolls, Difficulty)
+- 3: Attributes (HP, STR, AGI, INT, Max AP, Extra Draw, Passives & Assist boosts)
+- 4: Self status buffs/debuffs and active Battle Curses
+- 5: Enemy intents (Battle) or Area / Event Hints (Exploration)
+- 6: Active Skill cooldown/description and activated Passives
+- 7: All 6 Equipment slots with stats and effects
+- 8: Cards in Hand / Deck / Graveyard or Bag
+- 9: Faction reputation standings
+- 0: Run statistics and Collection unlock counts
+
+5. Battle Shortcuts
+-------------------
+- D: Open / toggle / close Deck popup
+- G: Open / toggle / close Graveyard popup
+- I: Open / close Character Info popup
+- K: Cast equipped Active Skill (auto-enters target mode if needed)
+- E: Cycle detailed reports on surviving enemies (HP, shield, intent, buffs)
+- T: End Turn
+- O: Open / close Settings popup
+- V: Toggle Hand-Only view (default) vs. Full Battlefield view
+
+6. Zone Filtering & Preparation Shortcuts
+-----------------------------------------
+- F: Cycle focused UI zones cleanly (isolating HUD clutter):
+  * Creation / Maintenance: All, Actionable only, Owned/Equipped, Bag vs. Active Deck, Tools
+  * Inside-Area Shop: All, Affordable only, Cards only, Equipment only, Actions bar
+  * Delete Card Popup: All, Selected, Unselected, Confirm/Back
+  * Inside Area Exploration: All, Story & Choices, Active Deck, Status/HUD
+  * Achievement Shop / DLC Shop / Collection / Area Map: Quick category filters
+- U: Smart-jump directly to the next unlockable, buyable, equippable, or missing item.
+- [ / ]: Switch step (Creation) or main tab (Maintenance / Shops).
+- B: Toggle between Passive & Active skill trees, or enter/exit Equipment Tree.
+- P / double-tap P (or Shift+P): Quick-read Passive summary & Skill Points on any tab;
+  double-tap P or press Shift+P to jump directly to the Passive Skill Tree.
+- O: Open / close Settings popup (Battle / Creation / Maintenance).
+
+7. Installation & Troubleshooting
+---------------------------------
+1. Extract the release zip into your Shambles root folder (where Shambles.exe resides).
+2. Run "启动Shambles无障碍版.bat" (recommended; auto-detects Steam launch or direct launch).
+   Use "启动Shambles无障碍版.bat --check" to verify all dependencies, or "--direct" to launch Shambles.exe directly.

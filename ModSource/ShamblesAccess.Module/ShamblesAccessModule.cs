@@ -25,6 +25,7 @@ public sealed class ShamblesAccessModule : IHotModModule
     private MetaMenusAndMapHandler _meta = null!;
     private TutorialAndOverlayHandler _overlays = null!;
     private bool _modPaused;
+    private long _lastLanguagePollMs;
 
     public void Initialize(IModHost host)
     {
@@ -166,6 +167,14 @@ public sealed class ShamblesAccessModule : IHotModModule
             }
         }
 
+        long nowLangMs = Environment.TickCount64;
+        if (nowLangMs - _lastLanguagePollMs >= 500)
+        {
+            _lastLanguagePollMs = nowLangMs;
+            if (GameLocale.SyncGameLanguage())
+                _navigator.ScheduleRescan(120);
+        }
+
         _monitor.OnUpdate();
         _meta.OnUpdate();
         _overlays.OnUpdate();
@@ -214,6 +223,8 @@ public sealed class ShamblesAccessModule : IHotModModule
         TryPostfix(typeof(OptionPopup), "OnEnable", nameof(Postfix_OptionPopupOnEnable));
         TryPostfix(typeof(OptionPopup), "SetTabButton", nameof(Postfix_OptionSetTab));
         TryPostfix(typeof(OptionPopup), "ChangeLanguage", nameof(Postfix_OptionChangeLanguage));
+        TryPostfix(typeof(SettingManager), "SetLanguage", nameof(Postfix_SettingLanguageChanged), new[] { typeof(ENUM_LANGUAGE) });
+        TryPostfix(typeof(SettingManager), "BringSettingData", nameof(Postfix_SettingLanguageChanged));
         TryPostfix(typeof(OptionPopup), "TogglePostProcessing", nameof(Postfix_OptionTogglePostProcessing));
         TryPostfix(typeof(OptionPopup_PC), "ToggleVsync", nameof(Postfix_OptionToggleVsync));
         TryPostfix(typeof(ContinueExplorePopup), "Start", nameof(Postfix_ContinueExplorePopupStart));
@@ -251,6 +262,16 @@ public sealed class ShamblesAccessModule : IHotModModule
         TryPostfix(typeof(BattleStartEndAnimator), "PlayBattleLose", nameof(Postfix_BattleLose));
         TryPostfix(typeof(BattleCursePopupObject), "StartSelectCurse", nameof(Postfix_BattleCurseStart));
         TryPostfix(typeof(BattleCardListPopup), "InitializePopup", nameof(Postfix_BattleCardListPopup));
+        TryPostfix(typeof(BattleCardListPopup), "UpdateDeckList", nameof(Postfix_BattleCardListUpdated));
+        TryPostfix(typeof(BattleCardManager), "UseCard", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(BattleCardManager), "DrawCards", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(BattleCardManager), "MakeCard", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(BattleCardManager), "BringCard", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(BattleCardManager), "DiscardCard", nameof(Postfix_BattleHandUpdated), new[] { typeof(GameObject) });
+        TryPostfix(typeof(BattleCardManager), "DiscardCard", nameof(Postfix_BattleHandUpdated), new[] { typeof(int) });
+        TryPostfix(typeof(BattleCardManager), "RevealHand", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(BattleCardManager), "HideHand", nameof(Postfix_BattleHandUpdated));
+        TryPostfix(typeof(HandCardUIController), "DrawUI", nameof(Postfix_BattleHandUpdated));
         TryPostfix(typeof(BattleEquipmentPopup), "Start", nameof(Postfix_BattleEquipmentPopup));
         TryPostfix(typeof(BattleBuffPopup), "OpenPopup", nameof(Postfix_BattleBuffPopup));
         TryPostfix(typeof(BattleCurseDescriptionPopup), "OpenPopup", nameof(Postfix_BattleCurseDescPopup));
@@ -548,8 +569,14 @@ public sealed class ShamblesAccessModule : IHotModModule
         _active._monitor.OnOptionTabOrSettingChanged(GameLocale.Msg("option_tab_changed"));
     }
 
-    private static void Postfix_OptionChangeLanguage(OptionPopup __instance) =>
+    private static void Postfix_SettingLanguageChanged() =>
+        GameLocale.SyncGameLanguage();
+
+    private static void Postfix_OptionChangeLanguage(OptionPopup __instance)
+    {
+        GameLocale.SyncGameLanguage();
         _active?._monitor.OnOptionTabOrSettingChanged(GameLocale.FmtMsg("option_lang_changed_fmt", new { lang = RichTextCleaner.Clean(__instance?.currentLanguageText?.text) }));
+    }
 
     private static void Postfix_OptionTogglePostProcessing(bool toggle) =>
         _active?._monitor.OnOptionTabOrSettingChanged(GameLocale.FmtMsg("option_postproc_fmt", new { state = GameLocale.Nav(toggle ? "state_on" : "state_off") }));
@@ -599,6 +626,8 @@ public sealed class ShamblesAccessModule : IHotModModule
     private static void Postfix_BattleLose(BattleStartEndAnimator __instance) => _active?._battle.OnBattleResult(false, __instance);
     private static void Postfix_BattleCurseStart(BattleCursePopupObject __instance) => _active?._battle.OnCurseSelectStarted(__instance);
     private static void Postfix_BattleCardListPopup(BattleCardListPopup __instance) => _active?._battle.OnBattleCardListPopupOpened(__instance);
+    private static void Postfix_BattleCardListUpdated(BattleCardListPopup __instance) => _active?._battle.OnBattleCardListUpdated(__instance);
+    private static void Postfix_BattleHandUpdated() => _active?._battle.OnBattleHandUpdated();
     private static void Postfix_BattleEquipmentPopup(BattleEquipmentPopup __instance) => _active?._monitor.OnPopupOpened(nameof(BattleEquipmentPopup), __instance?.gameObject);
     private static void Postfix_BattleBuffPopup(BattleBuffPopup __instance) => _active?._monitor.OnPopupOpened(nameof(BattleBuffPopup), __instance?.gameObject);
     private static void Postfix_BattleCurseDescPopup(BattleCurseDescriptionPopup __instance) => _active?._monitor.OnPopupOpened(nameof(BattleCurseDescriptionPopup), __instance?.gameObject);

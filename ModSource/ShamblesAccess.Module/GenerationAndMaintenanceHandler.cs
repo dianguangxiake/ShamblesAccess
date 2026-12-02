@@ -67,6 +67,7 @@ internal sealed class GenerationAndMaintenanceHandler
     private PrepGenZoneMode _genZoneMode = PrepGenZoneMode.Content;
     private DateTime _lastPassiveSummaryPressUtc = DateTime.MinValue;
     private DateTime _pendingAutoPassiveTabUntilUtc = DateTime.MinValue;
+    private static int _genFadeRescanCount;
 
     private static readonly Dictionary<int, (PrepRole Role, bool IsActionable, bool IsOwnedOrEquipped)> _prepItemMeta = new();
 
@@ -153,6 +154,7 @@ internal sealed class GenerationAndMaintenanceHandler
         _portraitDedicatedPartByIndexCache.Clear();
         _portraitAbilityByIndexCache.Clear();
         _fastEquipCacheValid = false;
+        _genFadeRescanCount = 0;
         _fastEquipOwnedIds = null;
     }
 
@@ -263,6 +265,7 @@ internal sealed class GenerationAndMaintenanceHandler
     {
         try
         {
+            _genFadeRescanCount = 0;
             _genZoneMode = PrepGenZoneMode.Content;
             string title = RichTextCleaner.Clean(switcher.currentLayerNamePlateText?.text);
             string msg = string.IsNullOrWhiteSpace(title)
@@ -599,6 +602,7 @@ internal sealed class GenerationAndMaintenanceHandler
 
         if (isGenerationScene)
         {
+            CollectGenerationPortraitButtons(candidates, coveredGoIds);
             CollectPortraits(candidates, coveredGoIds);
             CollectStartingEquipmentButtons(candidates, coveredGoIds);
         }
@@ -955,7 +959,65 @@ internal sealed class GenerationAndMaintenanceHandler
         return true;
     }
 
-    private static void CollectPassivePopupEntry(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
+    internal static void ClosePassivePopup(PassivePopup? pop)
+    {
+        if (pop == null) return;
+        try
+        {
+            var nodes = UnityEngine.Object.FindObjectsOfType<PassiveSkillNodeObject>();
+            if (nodes != null)
+            {
+                foreach (var n in nodes)
+                {
+                    if (n != null && n.isClicked) n.isClicked = false;
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            var buttons = pop.GetComponentsInChildren<Button>(false);
+            if (buttons != null)
+            {
+                foreach (var b in buttons)
+                {
+                    if (b == null || !b.gameObject.activeInHierarchy) continue;
+                    string bn = b.gameObject.name.ToLowerInvariant();
+                    if (bn.Contains("close") || bn.Contains("passivepopupclosebutton"))
+                    {
+                        b.onClick?.Invoke();
+                        break;
+                    }
+                }
+            }
+        }
+        catch { }
+
+        try { pop.isClicked = false; } catch { }
+        try { pop.ClosePopupRequest(); } catch { }
+        try
+        {
+            if (pop.gameObject.activeInHierarchy)
+                pop.gameObject.SetActive(false);
+        }
+        catch { }
+    }
+
+    internal static void CloseEquipmentEffectPopup(EquipmentEffectPopup? pop)
+    {
+        if (pop == null) return;
+        try { pop.isClicked = false; } catch { }
+        try { pop.ClosePopupRequest(); } catch { }
+        try
+        {
+            if (pop.gameObject.activeInHierarchy)
+                pop.gameObject.SetActive(false);
+        }
+        catch { }
+    }
+
+    private void CollectPassivePopupEntry(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
     {
         var pop = UnityEngine.Object.FindObjectOfType<PassivePopup>();
         if (pop == null || !pop.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(pop.transform))
@@ -976,7 +1038,8 @@ internal sealed class GenerationAndMaintenanceHandler
             modalBoostOverride: 3,
             customActivator: _ =>
             {
-                try { pop.ClosePopupRequest(); } catch { }
+                ClosePassivePopup(pop);
+                _navigator.ScheduleRescan(150);
                 return GameLocale.Msg("passive_popup_closed");
             }));
     }
@@ -1044,11 +1107,136 @@ internal sealed class GenerationAndMaintenanceHandler
         }
     }
 
+    internal static bool CanReuseGenerationSnapshot(IReadOnlyList<FocusEntry> items)
+    {
+        try
+        {
+            var gs = UnityEngine.Object.FindObjectOfType<GenerationLayerSwitcher>();
+            if (gs == null || !gs.gameObject.activeInHierarchy ||
+                gs.currentLayer != GenerationLayerSwitcher.GenerationLayer.CharacterSelect)
+                return true;
+
+            var pBtns = UnityEngine.Object.FindObjectsOfType<GenerationPortraitButton>();
+            if (pBtns != null)
+            {
+                foreach (var pb in pBtns)
+                {
+                    if (pb == null || !pb.gameObject.activeInHierarchy) continue;
+                    var btn = pb.openPopupButton ?? pb.GetComponent<Button>() ?? pb.GetComponentInChildren<Button>(true);
+                    if (btn == null || !btn.gameObject.activeInHierarchy) continue;
+                    int btnId = btn.gameObject.GetInstanceID();
+                    bool foundInItems = false;
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        if (items[i].InstanceId == btnId) { foundInItems = true; break; }
+                    }
+                    if (!foundInItems) return false;
+                }
+            }
+            return true;
+        }
+        catch { return true; }
+    }
+
+    private static void LogGenerationPortraitButtonDebug()
+    {
+        if (!ModDebugLog.Enabled) return;
+        try
+        {
+            var arr = UnityEngine.Object.FindObjectsOfType<GenerationPortraitButton>(true);
+            if (arr == null || arr.Length == 0)
+            {
+                ModDebugLog.Write("GEN_PORTRAIT_BTN", "count=0");
+                return;
+            }
+            for (int i = 0; i < arr.Length; i++)
+            {
+                var pb = arr[i];
+                if (pb == null) continue;
+                var btn = pb.openPopupButton ?? pb.GetComponent<Button>() ?? pb.GetComponentInChildren<Button>(true);
+                bool strict = FocusNavigator.IsStrictlyVisible(pb.transform);
+                bool btnAct = btn != null && btn.gameObject.activeInHierarchy;
+                bool btnEnabled = btn != null && btn.isActiveAndEnabled;
+                bool btnInter = btn != null && btn.IsInteractable();
+                bool btnStrict = btn != null && FocusNavigator.IsStrictlyVisible(btn.transform);
+                bool isContainer = btn != null && FocusNavigator.IsContainerOrHistorySelectable(btn);
+                var rt = btn != null ? btn.GetComponent<RectTransform>() : null;
+                bool isBackdrop = btn != null && rt != null && FocusNavigator.IsBackdropButton(btn, rt, GameLocale.Msg("gen_portrait_open"));
+                int boost = btn != null ? FocusNavigator.GetPopupPriorityBoost(btn.transform) : -1;
+                string rectStr = rt != null ? $"{rt.rect.width:F0}x{rt.rect.height:F0}" : "null";
+                var cg = pb.GetComponentInParent<CanvasGroup>();
+                float alpha = cg != null ? cg.alpha : 1f;
+                bool cgInter = cg == null || cg.interactable;
+                var unlocked = PortraitDao.GetUnlockedPortraitIndexList();
+                int unlockedCnt = unlocked != null ? unlocked.Count : -1;
+                ModDebugLog.Write(
+                    "GEN_PORTRAIT_BTN",
+                    $"[{i}] go={pb.gameObject.name} actSelf={pb.gameObject.activeSelf} actHier={pb.gameObject.activeInHierarchy} strict={strict} btnAct={btnAct} btnEn={btnEnabled} btnInter={btnInter} btnStrict={btnStrict} cont={isContainer} back={isBackdrop} boost={boost} rect={rectStr} scr={Screen.width}x{Screen.height} cgAlpha={alpha:F2} cgInter={cgInter} unlockedPortraits={unlockedCnt}");
+            }
+        }
+        catch (Exception ex) { ModDebugLog.Write("GEN_PORTRAIT_BTN", $"err={ex.Message}"); }
+    }
+
+    private void CollectGenerationPortraitButtons(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
+    {
+        var arr = UnityEngine.Object.FindObjectsOfType<GenerationPortraitButton>(true);
+        if (arr == null || arr.Length == 0)
+            return;
+
+        foreach (var pb in arr)
+        {
+            if (pb == null || !pb.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(pb.transform))
+                continue;
+
+            var btn = pb.openPopupButton ?? pb.GetComponent<Button>() ?? pb.GetComponentInChildren<Button>(true);
+            if (btn == null || !btn.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(btn.transform))
+                continue;
+
+            int pbId = pb.gameObject.GetInstanceID();
+            int btnId = btn.gameObject.GetInstanceID();
+            if (!coveredGoIds.Add(btnId))
+                continue;
+            coveredGoIds.Add(pbId);
+
+            bool isInter = btn.IsInteractable();
+            string label = FocusNavigator.DescribeSelectablePublic(btn, GameLocale.Msg("gen_portrait_open"));
+            string? disabledReason = isInter ? null : GameLocale.Nav("disabled_default");
+            _prepItemMeta[btnId] = (PrepRole.TreeNode, isInter, false);
+
+            var capturedBtn = btn;
+            var capturedPb = pb;
+            candidates.Add(FocusNavigator.BuildEntry(
+                btn.gameObject,
+                btn,
+                FocusKind.Selectable,
+                isInter,
+                label,
+                disabledReason: disabledReason,
+                customActivator: isInter
+                    ? _ =>
+                    {
+                        if (capturedBtn.onClick != null)
+                            capturedBtn.onClick.Invoke();
+                        else
+                            capturedPb._Start_b__2_0();
+                        _navigator.ScheduleRescan(180);
+                        return null;
+                    }
+                    : null,
+                modalBoostOverride: 0,
+                sortGroup: 1,
+                sortOrder: 40));
+        }
+    }
+
     private void CollectPortraits(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
     {
+        LogGenerationPortraitButtonDebug();
         var arr = UnityEngine.Object.FindObjectsOfType<GenerationPortraitObject>();
         if (arr == null) return;
 
+        int collected = 0;
+        bool sawHiddenPortrait = false;
         foreach (var po in arr)
         {
             if (po == null) continue;
@@ -1057,7 +1245,11 @@ internal sealed class GenerationAndMaintenanceHandler
             if (btn != null) coveredGoIds.Add(btn.gameObject.GetInstanceID());
 
             if (!po.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(po.transform))
+            {
+                if (po.gameObject.activeInHierarchy)
+                    sawHiddenPortrait = true;
                 continue;
+            }
             if (btn == null || !btn.gameObject.activeInHierarchy)
                 continue;
 
@@ -1106,15 +1298,101 @@ internal sealed class GenerationAndMaintenanceHandler
                 },
                 sortGroup: 0,
                 sortOrder: po.transform.GetSiblingIndex()));
+            collected++;
+        }
+
+        if (collected > 0)
+        {
+            _genFadeRescanCount = 0;
+        }
+        else if (sawHiddenPortrait && _genFadeRescanCount < 4)
+        {
+            try
+            {
+                var gs = UnityEngine.Object.FindObjectOfType<GenerationLayerSwitcher>();
+                if (gs != null && gs.gameObject.activeInHierarchy &&
+                    gs.currentLayer == GenerationLayerSwitcher.GenerationLayer.CharacterSelect)
+                {
+                    _genFadeRescanCount++;
+                    _navigator.ScheduleRescan(450);
+                }
+            }
+            catch { }
         }
     }
 
-    private static void CollectPassiveSkillNodes(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
+    internal static bool IsPassiveNodeActivated(PassiveSkillNodeObject? node, HashSet<int>? runUnlockedPassives = null)
+    {
+        if (node == null) return false;
+        try
+        {
+            if (node.isActiveNode)
+                return true;
+
+            var nodeImg = node.skillNodeImage;
+            var glowSprite = node.skillNodeGlowSprite;
+            if (nodeImg != null && glowSprite != null && nodeImg.sprite == glowSprite)
+                return true;
+
+            if (runUnlockedPassives != null && node.skillID > 0 && runUnlockedPassives.Contains(node.skillID))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static HashSet<int> GetCurrentRunUnlockedPassiveIds()
+    {
+        var set = new HashSet<int>();
+        try
+        {
+            var raw = FocusNavigator.GetCachedPlayerRawInfo();
+            if (raw?.unlockedPassiveSkillIndexList != null)
+            {
+                foreach (int id in raw.unlockedPassiveSkillIndexList)
+                {
+                    if (id > 0) set.Add(id);
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            var pas = PlayerUnlockListDao.GetUnlockedPassiveSkillList();
+            if (pas != null)
+            {
+                foreach (int id in pas)
+                {
+                    if (id > 0) set.Add(id);
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            var hs = PlayerUnlockListDao.GetEveryUnlockedSkillHashSet(1);
+            if (hs != null)
+            {
+                foreach (int id in hs)
+                {
+                    if (id > 0) set.Add(id);
+                }
+            }
+        }
+        catch { }
+
+        return set;
+    }
+
+    private void CollectPassiveSkillNodes(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
     {
         var arr = GetCachedPassiveNodesInScene();
         if (arr == null || arr.Length == 0) return;
 
-        var visibleNodes = new List<(PassiveSkillNodeObject Node, Selectable TargetSel, bool BtnReady)>();
+        var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
+        var visibleNodes = new List<(PassiveSkillNodeObject Node, Selectable TargetSel, bool BtnReady, bool IsLit)>();
         foreach (var node in arr)
         {
             if (node == null) continue;
@@ -1126,18 +1404,20 @@ internal sealed class GenerationAndMaintenanceHandler
             if (!node.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(node.transform))
                 continue;
 
-            if (!TryResolvePassiveNodeTarget(node, out var targetSel, out bool btnReady) || targetSel == null)
+            bool isLit = IsPassiveNodeActivated(node, runUnlockedPassives);
+            if (!TryResolvePassiveNodeTarget(node, isLit, out var targetSel, out bool btnReady) || targetSel == null)
                 continue;
 
-            visibleNodes.Add((node, targetSel, btnReady));
+            visibleNodes.Add((node, targetSel, btnReady, isLit));
         }
 
         if (visibleNodes.Count == 0)
             return;
 
         var unlockedSkills = GetUnlockedSkillIds();
+        bool logPassiveDebug = ModDebugLog.Enabled;
 
-        foreach (var (node, targetSel, btnReady) in visibleNodes)
+        foreach (var (node, targetSel, btnReady, isLit) in visibleNodes)
         {
             var btn = node.skillButton;
 
@@ -1145,13 +1425,36 @@ internal sealed class GenerationAndMaintenanceHandler
             int[] adjIds = GetCachedPassiveAdjIds(ps, node.skillID);
             bool prereqMet = IsSkillPrereqMet(adjIds, node.skillID, unlockedSkills);
             string statsDesc = DescribePassiveSkill(ps, node.skillID);
-            string state = node.isActiveNode
+            string state = isLit
                 ? GameLocale.Msg("passive_active_tag")
                 : DescribePassiveNodeState(ps, node.skillID, node.isLocked, node.currentSkillPoint, unlockedSkills, prereqMet, includeActionPrompt: true);
 
+            if (logPassiveDebug)
+            {
+                bool glowActive = false;
+                string spriteKind = "none";
+                try
+                {
+                    glowActive = node.glowImage != null && node.glowImage.gameObject.activeInHierarchy && node.glowImage.enabled;
+                    var sp = node.skillNodeImage != null ? node.skillNodeImage.sprite : null;
+                    if (sp != null)
+                    {
+                        if (sp == node.skillNodeGlowSprite) spriteKind = "glow";
+                        else if (sp == node.skillNodeHalfGlowSprite) spriteKind = "half";
+                        else if (sp == node.skillNodeOffSprite) spriteKind = "off";
+                        else spriteKind = sp.name;
+                    }
+                }
+                catch { }
+                bool inDb = node.skillID > 0 && runUnlockedPassives.Contains(node.skillID);
+                ModDebugLog.Write(
+                    "PASSIVE",
+                    $"id={node.skillID} lit={isLit} activeProp={node.isActiveNode} glowImg={glowActive} sprite={spriteKind} inDb={inDb} locked={node.isLocked} sp={node.currentSkillPoint} btnReady={btnReady}");
+            }
+
             GameObject targetGo = targetSel.gameObject;
-            bool isActionable = !node.isLocked && !node.isActiveNode && prereqMet && node.currentSkillPoint > 0 && btnReady;
-            _prepItemMeta[targetGo.GetInstanceID()] = (PrepRole.TreeNode, isActionable, node.isActiveNode);
+            bool isActionable = !node.isLocked && !isLit && prereqMet && node.currentSkillPoint > 0 && btnReady;
+            _prepItemMeta[targetGo.GetInstanceID()] = (PrepRole.TreeNode, isActionable, isLit);
 
             candidates.Add(FocusNavigator.BuildEntry(
                 targetGo,
@@ -1161,29 +1464,42 @@ internal sealed class GenerationAndMaintenanceHandler
                 GameLocale.FmtMsg("passive_node_fmt", new { desc = statsDesc, state }),
                 customActivator: _ =>
                 {
-                    if (node.isActiveNode)
+                    var latestRunPassives = GetCurrentRunUnlockedPassiveIds();
+                    bool currentlyLit = IsPassiveNodeActivated(node, latestRunPassives);
+                    if (currentlyLit)
                     {
                         if (node.popupButton != null && node.popupButton.gameObject.activeInHierarchy && node.popupButton.IsInteractable())
                         {
                             node.popupButton.onClick?.Invoke();
                             return null;
                         }
-                        if (btnReady)
-                        {
-                            btn!.onClick?.Invoke();
-                            return null;
-                        }
-                        return GameLocale.FmtMsg("passive_node_fmt", new { desc = statsDesc, state });
+                        return GameLocale.FmtMsg("passive_already_active_fmt", new { desc = statsDesc });
                     }
 
-                    if (node.currentSkillPoint <= 0)
+                    var latestUnlocked = GetUnlockedSkillIds();
+                    int[] latestAdj = GetCachedPassiveAdjIds(ps, node.skillID);
+                    bool latestPrereqMet = IsSkillPrereqMet(latestAdj, node.skillID, latestUnlocked);
+                    bool latestBtnReady = node.skillButton != null &&
+                                          node.skillButton.gameObject.activeInHierarchy &&
+                                          FocusNavigator.IsStrictlyVisible(node.skillButton.transform) &&
+                                          node.skillButton.IsInteractable();
+
+                    if (node.isLocked || !latestPrereqMet || node.currentSkillPoint <= 0 || !latestBtnReady)
                     {
-                        if (btnReady) btn!.onClick?.Invoke();
-                        return GameLocale.FmtMsg("passive_unlock_need_point_fmt", new { desc = statsDesc });
+                        return DescribePassiveNodeState(
+                            ps,
+                            node.skillID,
+                            node.isLocked,
+                            node.currentSkillPoint,
+                            latestUnlocked,
+                            latestPrereqMet,
+                            includeActionPrompt: false);
                     }
 
                     node.SwitchButtonInteraction(false);
                     node.ActivateSkill();
+                    InvalidateEquipmentCache();
+                    _navigator.ScheduleRescan(160);
                     return GameLocale.FmtMsg("passive_unlock_done_fmt", new { desc = statsDesc });
                 },
                 modalBoostOverride: 0,
@@ -2121,10 +2437,11 @@ internal sealed class GenerationAndMaintenanceHandler
             {
                 int fbHp = 0, fbStr = 0, fbDex = 0, fbInt = 0, fbAp = 0, fbDraw = 0, fbCount = 0;
                 var unlockedSkills = GetUnlockedSkillIds();
+                var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
                 foreach (var n in nodes)
                 {
                     if (n == null) continue;
-                    if (n.isActiveNode)
+                    if (IsPassiveNodeActivated(n, runUnlockedPassives))
                     {
                         fbCount++;
                         var st = GetCachedPassiveStats(n.skillData, n.skillID);
@@ -2532,6 +2849,7 @@ internal sealed class GenerationAndMaintenanceHandler
     {
         var nodes = GetCachedPassiveNodesInScene();
         var unlockedSkills = GetUnlockedSkillIds();
+        var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
         var prereqReady = new List<(GameObject Go, float Y, float X, int Sp)>();
         int prereqLockedCount = 0;
         int shopLockedCount = 0;
@@ -2541,7 +2859,7 @@ internal sealed class GenerationAndMaintenanceHandler
             {
                 if (n == null || !n.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(n.transform))
                     continue;
-                if (n.isActiveNode) continue;
+                if (IsPassiveNodeActivated(n, runUnlockedPassives)) continue;
                 var btn = n.skillButton;
                 if (btn == null || !btn.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(btn.transform))
                     continue;
@@ -2748,10 +3066,11 @@ internal sealed class GenerationAndMaintenanceHandler
             if (passiveNodes == null || passiveNodes.Length == 0) return string.Empty;
 
             var unlockedSkillIds = GetUnlockedSkillIds();
+            var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
             int count = 0;
             foreach (var n in passiveNodes)
             {
-                if (n == null || n.isLocked || n.isActiveNode) continue;
+                if (n == null || n.isLocked || IsPassiveNodeActivated(n, runUnlockedPassives)) continue;
                 if (IsSkillPrereqMet(GetCachedPassiveAdjIds(n.skillData, n.skillID), n.skillID, unlockedSkillIds))
                     count++;
             }
@@ -3528,20 +3847,21 @@ internal sealed class GenerationAndMaintenanceHandler
 
     private static bool TryResolvePassiveNodeTarget(
         PassiveSkillNodeObject node,
+        bool isLit,
         out Selectable? targetSel,
         out bool btnReady)
     {
         var btn = node.skillButton;
         bool btnVisible = btn != null && btn.gameObject.activeInHierarchy && FocusNavigator.IsStrictlyVisible(btn.transform);
         btnReady = btnVisible && btn!.IsInteractable();
-        bool popReady = node.isActiveNode && node.popupButton != null && node.popupButton.gameObject.activeInHierarchy && node.popupButton.IsInteractable();
+        bool popReady = isLit && node.popupButton != null && node.popupButton.gameObject.activeInHierarchy && node.popupButton.IsInteractable();
         if (!btnVisible && !popReady)
         {
             targetSel = null;
             return false;
         }
 
-        targetSel = (node.isActiveNode && popReady)
+        targetSel = (isLit && popReady)
             ? node.popupButton!
             : (btnReady ? btn! : (popReady ? node.popupButton! : btn!));
         return true;
@@ -3553,11 +3873,13 @@ internal sealed class GenerationAndMaintenanceHandler
         var nodes = UnityEngine.Object.FindObjectsOfType<PassiveSkillNodeObject>();
         if (nodes != null)
         {
+            var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
             foreach (var n in nodes)
             {
                 if (n == null || !n.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(n.transform))
                     continue;
-                if (!TryResolvePassiveNodeTarget(n, out var sel, out _) || sel == null)
+                bool isLit = IsPassiveNodeActivated(n, runUnlockedPassives);
+                if (!TryResolvePassiveNodeTarget(n, isLit, out var sel, out _) || sel == null)
                     continue;
                 Vector3 pos = sel.transform.position;
                 list.Add((sel.gameObject.GetInstanceID(), pos.y, pos.x));
@@ -3739,12 +4061,23 @@ internal sealed class GenerationAndMaintenanceHandler
 
         try
         {
+            var raw = FocusNavigator.GetCachedPlayerRawInfo();
+            if (raw?.unlockedPassiveSkillIndexList != null)
+            {
+                foreach (int id in raw.unlockedPassiveSkillIndexList)
+                    if (id > 0) set.Add(id);
+            }
+        }
+        catch { }
+
+        try
+        {
             var pNodes = GetCachedPassiveNodesInScene();
             if (pNodes != null)
             {
                 foreach (var n in pNodes)
                 {
-                    if (n != null && n.isActiveNode && n.skillID > 0)
+                    if (n != null && IsPassiveNodeActivated(n, null) && n.skillID > 0)
                         set.Add(n.skillID);
                 }
             }
@@ -4217,7 +4550,8 @@ internal sealed class GenerationAndMaintenanceHandler
     {
         try
         {
-            if (psNode.isActiveNode)
+            var runUnlockedPassives = GetCurrentRunUnlockedPassiveIds();
+            if (IsPassiveNodeActivated(psNode, runUnlockedPassives))
                 return GameLocale.Msg("passive_active_tag");
             PassiveSkill? ps = psNode.skillData;
             int[] adjIds = GetCachedPassiveAdjIds(ps, psNode.skillID);

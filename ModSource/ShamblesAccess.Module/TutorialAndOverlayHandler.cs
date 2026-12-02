@@ -73,7 +73,10 @@ internal sealed class TutorialAndOverlayHandler
     public void OnTutorialStarted(TutorialController? ctrl)
     {
         _nextInactiveTutorialPollUtc = DateTime.MinValue;
+        _lastTutorialText = string.Empty;
+        _lastClickAllowed = false;
         if (ctrl == null || !ctrl.gameObject.activeInHierarchy) return;
+        if (FindActiveTutorial() == null && (ctrl.tutorial == null || ctrl.tutorial.Count == 0)) return;
         _navigator.ScheduleRescan(220, FocusKind.TutorialStep);
     }
 
@@ -220,7 +223,7 @@ internal sealed class TutorialAndOverlayHandler
             string text = ExtractTutorialText(tut, null);
             return string.IsNullOrWhiteSpace(text)
                 ? GameLocale.Msg("tutorial_ongoing")
-                : $"{GameLocale.Msg("tutorial_prefix")}：{text}";
+                : GameLocale.FmtMsg("tutorial_wait_fmt", new { text });
         }
 
         var mgr = FindActiveEventHintManager();
@@ -229,7 +232,7 @@ internal sealed class TutorialAndOverlayHandler
             var list = CollectVisibleEventHintSummaries(mgr);
             return list.Count == 0
                 ? GameLocale.Msg("hint_empty")
-                : GameLocale.FmtMsg("hint_full_fmt", new { count = list.Count, items = string.Join("；", list) });
+                : GameLocale.FmtMsg("hint_full_fmt", new { count = list.Count, items = string.Join(GameLocale.SemicolonSep, list) });
         }
 
         return string.Empty;
@@ -241,22 +244,14 @@ internal sealed class TutorialAndOverlayHandler
         if (ctrl == null) return false;
 
         string tutText = ExtractTutorialText(ctrl, null);
-        if (string.IsNullOrWhiteSpace(tutText))
-            tutText = _lastTutorialText;
-        string display = !string.IsNullOrWhiteSpace(tutText)
-            ? tutText
-            : GameLocale.Msg(ctrl.isClickAllowed ? "tutorial_click_continue" : "tutorial_wait");
+        bool hasVisibleText = !string.IsNullOrWhiteSpace(tutText);
+        bool blackActive = IsOverlayGraphicActive(ctrl.blackImage, requireVisibleAlpha: true);
+        bool clickBlockActive = IsOverlayGraphicActive(ctrl.clickBlockImage, requireVisibleAlpha: false);
+        bool overlayBlocking = blackActive || clickBlockActive || hasVisibleText;
 
-        bool overlayBlocking = (ctrl.blackImage != null && ctrl.blackImage.activeInHierarchy) ||
-                               (ctrl.clickBlockImage != null && ctrl.clickBlockImage.activeInHierarchy) ||
-                               (ctrl.inputBlockImage != null && ctrl.inputBlockImage.activeInHierarchy) ||
-                               HasVisibleTextBox(ctrl.pooledUITextBoxObjects) ||
-                               HasVisibleTextBox(ctrl.pooledTextBoxObjects) ||
-                               HasVisibleNonEmptyText(ctrl.uiText);
-
-        var targetGo = ctrl.clickBlockImage != null && ctrl.clickBlockImage.activeInHierarchy
+        var targetGo = clickBlockActive && ctrl.clickBlockImage != null
             ? ctrl.clickBlockImage
-            : (ctrl.blackImage != null && ctrl.blackImage.activeInHierarchy ? ctrl.blackImage : ctrl.gameObject);
+            : (blackActive && ctrl.blackImage != null ? ctrl.blackImage : ctrl.gameObject);
 
         coveredGoIds.Add(ctrl.gameObject.GetInstanceID());
         if (ctrl.blackImage != null) coveredGoIds.Add(ctrl.blackImage.GetInstanceID());
@@ -264,6 +259,7 @@ internal sealed class TutorialAndOverlayHandler
         if (ctrl.inputBlockImage != null) coveredGoIds.Add(ctrl.inputBlockImage.GetInstanceID());
 
         // Also elevate the highlighted target control if it is visible and interactable.
+        bool addedTarget = false;
         var found = ctrl.currentFoundObject;
         if (found != null && found.activeInHierarchy && FocusNavigator.IsStrictlyVisible(found.transform))
         {
@@ -279,11 +275,13 @@ internal sealed class TutorialAndOverlayHandler
                     true,
                     GameLocale.FmtMsg("tutorial_target_fmt", new { label = targetLabel }),
                     modalBoostOverride: 5));
+                addedTarget = true;
             }
         }
 
-        if (ctrl.isClickAllowed || overlayBlocking)
+        if (ctrl.isClickAllowed)
         {
+            string display = hasVisibleText ? tutText : GameLocale.Msg("tutorial_click_continue");
             candidates.Add(FocusNavigator.BuildEntry(
                 targetGo,
                 null,
@@ -293,8 +291,19 @@ internal sealed class TutorialAndOverlayHandler
                 modalBoostOverride: 5,
                 customActivator: _ => ActivateTutorialStep(ctrl)));
         }
+        else if (hasVisibleText && !addedTarget)
+        {
+            candidates.Add(FocusNavigator.BuildEntry(
+                targetGo,
+                null,
+                FocusKind.TutorialStep,
+                true,
+                GameLocale.FmtMsg("tutorial_wait_fmt", new { text = tutText }),
+                modalBoostOverride: 5,
+                customActivator: _ => ActivateTutorialStep(ctrl)));
+        }
 
-        return overlayBlocking;
+        return overlayBlocking && (hasVisibleText || addedTarget || ctrl.isClickAllowed || (ctrl.tutorial != null && ctrl.tutorial.Count > 0));
     }
 
     private string ActivateTutorialStep(TutorialController ctrl)
@@ -428,17 +437,52 @@ internal sealed class TutorialAndOverlayHandler
         if (all == null) return null;
         foreach (var ctrl in all)
         {
-            if (ctrl == null || !ctrl.gameObject.activeInHierarchy) continue;
-            bool active = (ctrl.blackImage != null && ctrl.blackImage.activeInHierarchy) ||
-                          (ctrl.clickBlockImage != null && ctrl.clickBlockImage.activeInHierarchy) ||
-                          (ctrl.inputBlockImage != null && ctrl.inputBlockImage.activeInHierarchy) ||
-                          HasVisibleTextBox(ctrl.pooledUITextBoxObjects) ||
-                          HasVisibleTextBox(ctrl.pooledTextBoxObjects) ||
-                          HasVisibleNonEmptyText(ctrl.uiText);
-            if (active)
+            if (ctrl == null || !ctrl.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(ctrl.transform))
+                continue;
+            if (ctrl.canvas != null && !ctrl.canvas.enabled)
+                continue;
+
+            bool hasPrompt = HasVisibleTextBox(ctrl.pooledUITextBoxObjects) ||
+                             HasVisibleTextBox(ctrl.pooledTextBoxObjects) ||
+                             HasVisibleNonEmptyText(ctrl.uiText);
+            if (hasPrompt)
+                return ctrl;
+
+            // TutorialController.Awake unconditionally launches BlockInputUI(), which activates
+            // inputBlockImage briefly even outside any tutorial. Never treat inputBlockImage alone
+            // as an active tutorial, and require an active tutorial queue or highlighted target
+            // alongside clickBlockImage / visible blackImage so transition fades do not hijack Enter.
+            bool hasBlockingOverlay = IsOverlayGraphicActive(ctrl.clickBlockImage, requireVisibleAlpha: false) ||
+                                      IsOverlayGraphicActive(ctrl.blackImage, requireVisibleAlpha: true);
+            if (!hasBlockingOverlay)
+                continue;
+
+            bool hasTutorialSequence = ctrl.tutorial != null && ctrl.tutorial.Count > 0;
+            bool hasTarget = HasVisibleTutorialTarget(ctrl);
+            if (hasTutorialSequence || hasTarget)
                 return ctrl;
         }
         return null;
+    }
+
+    private static bool IsOverlayGraphicActive(GameObject? go, bool requireVisibleAlpha)
+    {
+        if (go == null || !go.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(go.transform))
+            return false;
+        if (!requireVisibleAlpha)
+            return true;
+
+        var g = go.GetComponent<Graphic>();
+        return g == null || g.color.a > 0.05f;
+    }
+
+    private static bool HasVisibleTutorialTarget(TutorialController ctrl)
+    {
+        var found = ctrl.currentFoundObject;
+        if (found == null || !found.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(found.transform))
+            return false;
+        var sel = found.GetComponent<Selectable>() ?? found.GetComponentInChildren<Selectable>();
+        return sel != null && sel.gameObject.activeInHierarchy && FocusNavigator.IsStrictlyVisible(sel.transform) && sel.IsInteractable();
     }
 
     private static bool HasVisibleTextBox(Il2CppSystem.Collections.Generic.List<GameObject>? list)
@@ -446,7 +490,7 @@ internal sealed class TutorialAndOverlayHandler
         if (list == null) return false;
         foreach (var go in list)
         {
-            if (go != null && go.activeInHierarchy && FocusNavigator.IsStrictlyVisible(go.transform))
+            if (HasVisibleNonEmptyText(go))
                 return true;
         }
         return false;

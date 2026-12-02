@@ -577,6 +577,14 @@ internal sealed class FocusNavigator
         string scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name ?? string.Empty;
         if (!string.Equals(scene, _lastRefreshScene, StringComparison.Ordinal))
             return false;
+        // Generation's CharacterSelect portraits can finish fading in without changing Selectable.allSelectableCount;
+        // never reuse a Generation snapshot that missed portraits on the CharacterSelect step.
+        if (string.Equals(scene, "Generation", StringComparison.Ordinal) &&
+            !GenerationAndMaintenanceHandler.CanReuseGenerationSnapshot(_items))
+            return false;
+        if (string.Equals(scene, "Battle", StringComparison.Ordinal) &&
+            !BattleHandler.CanReuseBattleSnapshot(_items))
+            return false;
 
         double elapsedMs = (Stopwatch.GetTimestamp() - _lastRefreshCompletedTs) * 1000.0 / Stopwatch.Frequency;
         double maxReuseMs = IsStableListReuseScene(scene) ? 12000.0 : 1800.0;
@@ -929,7 +937,7 @@ internal sealed class FocusNavigator
             EventSystem.current?.SetSelectedGameObject(null);
             toggle.isOn = !toggle.isOn;
             string state = GameLocale.Nav(toggle.isOn ? "toggle_on" : "toggle_off");
-            _host.Speak($"{entry.Label}，{state}", interrupt: true, channel: "action");
+            _host.Speak(GameLocale.FmtNav("checkbox_fmt", new { label = entry.Label, state }), interrupt: true, channel: "action");
             ScheduleRescan(150);
             return;
         }
@@ -1132,7 +1140,7 @@ internal sealed class FocusNavigator
         var passivePop = UnityEngine.Object.FindObjectOfType<PassivePopup>();
         if (passivePop != null && passivePop.gameObject.activeInHierarchy && IsStrictlyVisible(passivePop.transform))
         {
-            passivePop.ClosePopupRequest();
+            GenerationAndMaintenanceHandler.ClosePassivePopup(passivePop);
             ScheduleRescan(180);
             return true;
         }
@@ -1140,7 +1148,7 @@ internal sealed class FocusNavigator
         var effPop = UnityEngine.Object.FindObjectOfType<EquipmentEffectPopup>();
         if (effPop != null && effPop.gameObject.activeInHierarchy && IsStrictlyVisible(effPop.transform))
         {
-            effPop.ClosePopupRequest();
+            GenerationAndMaintenanceHandler.CloseEquipmentEffectPopup(effPop);
             ScheduleRescan(180);
             return true;
         }
@@ -2442,6 +2450,8 @@ internal sealed class FocusNavigator
         // User A1: only currently-selected setting buttons in OptionPopup remain readable when non-interactable.
         if (sel.GetComponentInParent<OptionPopup>() != null)
             return true;
+        if (sel.GetComponent<GenerationPortraitButton>() != null || sel.GetComponentInParent<GenerationPortraitButton>() != null)
+            return true;
         if (TryGetLayerSwitcherButtonInfo(sel, out _, out bool isCurTab) && isCurTab)
             return true;
         return TryGetDisabledPopupButtonReason(sel, out _);
@@ -2682,9 +2692,11 @@ internal sealed class FocusNavigator
                 return entry.Label;
 
             string apTag = GameLocale.Nav("disabled_ap");
+            string unusableTag = GameLocale.Nav("disabled_unusable");
             string selTag = GameLocale.Nav("disabled_selected");
             string unavailTag = GameLocale.Msg("option_disabled_tag");
             if (entry.Label.Contains(apTag, StringComparison.Ordinal) ||
+                entry.Label.Contains(unusableTag, StringComparison.Ordinal) ||
                 entry.Label.Contains(selTag, StringComparison.Ordinal) ||
                 entry.Label.Contains(unavailTag, StringComparison.Ordinal))
                 return entry.Label;
@@ -3049,7 +3061,6 @@ internal sealed class FocusNavigator
     internal static bool IsStableListReuseScene(string scene)
     {
         if (string.Equals(scene, "Maintenance", StringComparison.Ordinal) ||
-            string.Equals(scene, "Generation", StringComparison.Ordinal) ||
             string.Equals(scene, "AchievementShop", StringComparison.Ordinal) ||
             string.Equals(scene, "Collection", StringComparison.Ordinal) ||
             string.Equals(scene, "AreaSelection", StringComparison.Ordinal))
@@ -3677,7 +3688,7 @@ internal sealed class FocusNavigator
         return false;
     }
 
-    private static bool IsContainerOrHistorySelectable(Selectable sel)
+    internal static bool IsContainerOrHistorySelectable(Selectable sel)
     {
         if (sel.GetComponent<Scrollbar>() != null)
             return true;
@@ -3713,7 +3724,7 @@ internal sealed class FocusNavigator
         return false;
     }
 
-    private static bool IsBackdropButton(Selectable sel, RectTransform rt, string label)
+    internal static bool IsBackdropButton(Selectable sel, RectTransform rt, string label)
     {
         if (IsExplicitBackdropObject(sel))
             return true;

@@ -6,6 +6,7 @@ internal static class RichTextCleaner
 {
     private static readonly Regex TagRegex = new(@"<[^>]+>", RegexOptions.Compiled);
     private static readonly Regex NonSpriteTagRegex = new(@"<(?!sprite\b)[^>]+>", RegexOptions.Compiled);
+    private static readonly Regex SpriteTagRegex = new(@"<sprite\s+name=[""']?([^""'>\s]+)[""']?\s*/?>", RegexOptions.Compiled);
     private static readonly Regex WhitespaceRegex = new(@"[ \t\u00A0]{2,}", RegexOptions.Compiled);
     private static readonly Regex MultiNewlineRegex = new(@"\r?\n(\s*\r?\n)+", RegexOptions.Compiled);
 
@@ -54,12 +55,18 @@ internal static class RichTextCleaner
             }
         }
 
-        // Preserve <sprite name="..."> briefly so the Tolk worker maps speaker prefixes via rules.json.
+        // Resolve <sprite name="..."> via localized sprite_names first, or preserve for Worker rules.json fallback.
         text = NonSpriteTagRegex.Replace(text, string.Empty);
+        text = SpriteTagRegex.Replace(text, match =>
+        {
+            string mapped = GameLocale.SpriteSpeaker(match.Groups[1].Value);
+            return string.IsNullOrEmpty(mapped) ? match.Value : mapped;
+        });
         text = WhitespaceRegex.Replace(text, " ");
-        text = MultiNewlineRegex.Replace(text, "，");
-        text = text.Replace("\n", "，");
-        string result = text.Trim().Trim('，').Trim();
+        string pause = GameLocale.CommaSep;
+        text = MultiNewlineRegex.Replace(text, pause);
+        text = text.Replace("\n", pause);
+        string result = text.Trim().Trim('，', ',', '、', ' ').Trim();
         return GameLocale.IsPlaceholderTemplate(result) ? string.Empty : result;
     }
 
@@ -80,7 +87,8 @@ internal static class RichTextCleaner
 
         text = TagRegex.Replace(text, string.Empty);
         text = WhitespaceRegex.Replace(text, " ");
-        string result = text.Replace("\r", "").Replace("\n", "，").Trim().Trim('，').Trim();
+        string pause = GameLocale.CommaSep;
+        string result = text.Replace("\r", "").Replace("\n", pause).Trim().Trim('，', ',', '、', ' ').Trim();
         return GameLocale.IsPlaceholderTemplate(result) ? string.Empty : result;
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -16,8 +17,11 @@ internal static class GameLocale
     private static readonly Regex TemplateTokenRegex = new(@"\{([a-zA-Z0-9_]+)\}", RegexOptions.Compiled);
     private static readonly Regex PlaceholderKeyRegex = new(@"^CommonDefine\.[A-Za-z0-9_]+$", RegexOptions.Compiled);
 
+    public static readonly string[] SupportedLanguages = { "zh_CN", "en_US", "ja_JP", "ko_KR", "zh_TW" };
+
     private static IModHost? _host;
     private static string _defaultPlayerName = string.Empty;
+    private static string _currentLanguageCode = string.Empty;
     private static Dictionary<string, string> _meta = new(StringComparer.Ordinal);
     private static Dictionary<string, string> _nav = new(StringComparer.Ordinal);
     private static Dictionary<string, string> _sceneFallbacks = new(StringComparer.Ordinal);
@@ -25,8 +29,11 @@ internal static class GameLocale
     private static Dictionary<string, string> _objectNames = new(StringComparer.Ordinal);
     private static Dictionary<string, Dictionary<string, string>> _enumLabels = new(StringComparer.Ordinal);
     private static Dictionary<string, string> _messages = new(StringComparer.Ordinal);
+    private static Dictionary<string, string> _spriteNames = new(StringComparer.OrdinalIgnoreCase);
     private static List<string> _closeKeywords = new();
     private static readonly Dictionary<ENUM_EQUIPMENT_PART, (string Name, string FallbackKey)> _equipmentPartNameCache = new();
+
+    public static string CurrentLanguageCode => string.IsNullOrEmpty(_currentLanguageCode) ? "zh_CN" : _currentLanguageCode;
 
     public static void Initialize(IModHost host)
     {
@@ -34,7 +41,64 @@ internal static class GameLocale
         LoadExternalStrings();
     }
 
-    public static void LoadExternalStrings()
+    public static string ResolveGameLanguageCode()
+    {
+        string? raw = null;
+        try
+        {
+            raw = SettingManager.CurrentLanguageString;
+        }
+        catch { }
+
+        if (string.IsNullOrWhiteSpace(raw) || IsPlaceholderTemplate(raw))
+        {
+            try
+            {
+                raw = SettingManager.CurrentLanguage.ToString();
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            string trimmed = raw.Trim();
+            foreach (var code in SupportedLanguages)
+            {
+                if (string.Equals(trimmed, code, StringComparison.OrdinalIgnoreCase))
+                    return code;
+            }
+            string norm = trimmed.Replace('-', '_').ToLowerInvariant();
+            if (norm.StartsWith("ko")) return "ko_KR";
+            if (norm.StartsWith("ja")) return "ja_JP";
+            if (norm == "zh_tw" || norm == "zh_hk" || norm == "zh_mo" || norm.Contains("hant")) return "zh_TW";
+            if (norm.StartsWith("zh")) return "zh_CN";
+            if (norm.StartsWith("en")) return "en_US";
+        }
+
+        try
+        {
+            string ui = System.Globalization.CultureInfo.CurrentUICulture.Name.Replace('-', '_').ToLowerInvariant();
+            if (ui.StartsWith("ko")) return "ko_KR";
+            if (ui.StartsWith("ja")) return "ja_JP";
+            if (ui == "zh_tw" || ui == "zh_hk" || ui == "zh_mo") return "zh_TW";
+            if (ui.StartsWith("zh")) return "zh_CN";
+        }
+        catch { }
+
+        return "en_US";
+    }
+
+    public static bool SyncGameLanguage(bool forceReload = false)
+    {
+        string target = ResolveGameLanguageCode();
+        if (!forceReload && string.Equals(target, _currentLanguageCode, StringComparison.Ordinal) && _messages.Count > 0)
+            return false;
+
+        LoadExternalStrings(target);
+        return true;
+    }
+
+    public static void LoadExternalStrings(string? languageOverride = null)
     {
         FocusNavigator.InvalidateStaticCaches();
         GenerationAndMaintenanceHandler.InvalidateStaticCaches();
@@ -48,6 +112,7 @@ internal static class GameLocale
         _objectNames.Clear();
         _enumLabels.Clear();
         _messages.Clear();
+        _spriteNames.Clear();
         _closeKeywords.Clear();
         _defaultPlayerName = string.Empty;
 
@@ -55,13 +120,29 @@ internal static class GameLocale
         if (string.IsNullOrWhiteSpace(root))
             return;
 
-        string path = Path.Combine(root, "strings.json");
-        if (!File.Exists(path))
+        string basePath = Path.Combine(root, "strings.json");
+        if (!File.Exists(basePath))
         {
-            _host?.LogWarning($"External localization file not found: {path}");
+            _host?.LogWarning($"External localization file not found: {basePath}");
             return;
         }
 
+        ApplyStringsFile(basePath, replaceCloseKeywords: false);
+
+        string lang = string.IsNullOrWhiteSpace(languageOverride) ? ResolveGameLanguageCode() : languageOverride;
+        if (!string.Equals(lang, "zh_CN", StringComparison.OrdinalIgnoreCase))
+        {
+            string overlayPath = Path.Combine(root, $"strings.{lang}.json");
+            if (File.Exists(overlayPath))
+                ApplyStringsFile(overlayPath, replaceCloseKeywords: true);
+        }
+
+        _currentLanguageCode = lang;
+        _defaultPlayerName = _meta.TryGetValue("default_player_name", out var dpn) ? dpn : string.Empty;
+    }
+
+    private static void ApplyStringsFile(string path, bool replaceCloseKeywords)
+    {
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
@@ -71,6 +152,7 @@ internal static class GameLocale
             ReadFlatDict(r, "popup_names", _popupNames);
             ReadFlatDict(r, "object_names", _objectNames);
             ReadFlatDict(r, "messages", _messages);
+            ReadFlatDict(r, "sprite_names", _spriteNames);
 
             if (r.TryGetProperty("nav", out var navEl) && navEl.ValueKind == JsonValueKind.Object)
             {
@@ -78,11 +160,18 @@ internal static class GameLocale
                 {
                     if (prop.Name == "close_keywords" && prop.Value.ValueKind == JsonValueKind.Array)
                     {
+                        var nextKeywords = new List<string>();
                         foreach (var item in prop.Value.EnumerateArray())
                         {
                             string? v = item.GetString();
                             if (!string.IsNullOrWhiteSpace(v))
-                                _closeKeywords.Add(v);
+                                nextKeywords.Add(v);
+                        }
+                        if (nextKeywords.Count > 0)
+                        {
+                            if (replaceCloseKeywords)
+                                _closeKeywords.Clear();
+                            _closeKeywords.AddRange(nextKeywords);
                         }
                     }
                     else if (prop.Value.ValueKind == JsonValueKind.String)
@@ -97,21 +186,22 @@ internal static class GameLocale
                 foreach (var group in elEl.EnumerateObject())
                 {
                     if (group.Value.ValueKind != JsonValueKind.Object) continue;
-                    var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+                    if (!_enumLabels.TryGetValue(group.Name, out var dict))
+                    {
+                        dict = new Dictionary<string, string>(StringComparer.Ordinal);
+                        _enumLabels[group.Name] = dict;
+                    }
                     foreach (var kv in group.Value.EnumerateObject())
                     {
                         if (kv.Value.ValueKind == JsonValueKind.String)
                             dict[kv.Name] = kv.Value.GetString() ?? string.Empty;
                     }
-                    _enumLabels[group.Name] = dict;
                 }
             }
-
-            _defaultPlayerName = _meta.TryGetValue("default_player_name", out var dpn) ? dpn : string.Empty;
         }
         catch (Exception ex)
         {
-            _host?.LogWarning($"Failed to parse strings.json: {ex.Message}");
+            _host?.LogWarning($"Failed to parse localization file {Path.GetFileName(path)}: {ex.Message}");
         }
     }
 
@@ -122,6 +212,11 @@ internal static class GameLocale
     }
 
     public static string DefaultPlayerName => _defaultPlayerName ?? string.Empty;
+    public static string CommaSep => _nav.TryGetValue("comma_sep", out var v) && !string.IsNullOrEmpty(v) ? v : ", ";
+    public static string CommaPause => CommaSep;
+    public static string ListSeparator => _nav.TryGetValue("list_sep", out var v) && !string.IsNullOrEmpty(v) ? v : ", ";
+    public static string SemicolonSep => _nav.TryGetValue("semicolon_sep", out var v) && !string.IsNullOrEmpty(v) ? v : "; ";
+    public static string SpriteSpeaker(string name) => !string.IsNullOrWhiteSpace(name) && _spriteNames.TryGetValue(name.Trim(), out var v) ? v : string.Empty;
 
     public static string Meta(string key) => Lookup(_meta, key);
     public static string Nav(string key) => Lookup(_nav, key);
@@ -377,7 +472,7 @@ internal static class GameLocale
 
         foreach (var kw in _closeKeywords)
         {
-            if (label.Contains(kw, StringComparison.Ordinal))
+            if (label.Contains(kw, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
@@ -392,7 +487,7 @@ internal static class GameLocale
         foreach (var term in localizedCloseTerms)
         {
             if (!string.IsNullOrWhiteSpace(term) &&
-                (label.Equals(term, StringComparison.Ordinal) || label.Contains(term, StringComparison.Ordinal)))
+                (label.Equals(term, StringComparison.OrdinalIgnoreCase) || label.Contains(term, StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }

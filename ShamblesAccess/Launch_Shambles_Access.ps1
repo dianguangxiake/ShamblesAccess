@@ -90,7 +90,7 @@ if (-not $hasEmuConfig -and (Test-Path $steamApiDll)) {
 $inSteamLibrary = $gameRoot -match '(?i)\\steamapps\\common\\'
 $hasSteamClient = (Test-Path 'Registry::HKEY_CLASSES_ROOT\steam\Shell\Open\Command') -or (Test-Path 'HKCU:\Software\Valve\Steam')
 $useSteamUriLaunch = (-not $Direct) -and $isValveSigned -and $inSteamLibrary -and $hasSteamClient
-$steamAppId = if ($cfg -and $cfg.SteamAppId) { [string]$cfg.SteamAppId } else { "2963800" }
+$steamAppId = if ($cfg -and $cfg.SteamAppId) { [string]$cfg.SteamAppId } else { "2289630" }
 
 if ($Check) {
     $modeLabel = if ($useSteamUriLaunch) { "正版 Steam 库模式（通过 steam://rungameid/$steamAppId 启动）" } else { "本地直启模式（直接启动 Shambles.exe）" }

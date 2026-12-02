@@ -1066,8 +1066,11 @@ internal sealed class MetaMenusAndMapHandler
         if (string.IsNullOrWhiteSpace(limitText))
             return false;
         if (limitText.Contains("MAX", StringComparison.OrdinalIgnoreCase) ||
+            limitText.Contains("FULL", StringComparison.OrdinalIgnoreCase) ||
             limitText.Contains("上限") ||
-            limitText.Contains("已满"))
+            limitText.Contains("已满") ||
+            limitText.Contains("最大") ||
+            limitText.Contains("최대"))
             return true;
 
         int slash = limitText.IndexOf('/');

@@ -53,6 +53,9 @@ if (Test-Path (Join-Path $gameRoot ".doorstop_version")) {
 }
 Copy-RelFile "启动Shambles无障碍版.bat"
 Copy-RelFile "Shambles无障碍使用说明.txt"
+if (Test-Path (Join-Path $gameRoot "README.md")) {
+    Copy-RelFile "README.md"
+}
 
 Write-Host "[2/5] Staging BepInEx core, config, unity-libs & host plugin..."
 Copy-RelDir "BepInEx\core"
@@ -68,10 +71,15 @@ if ($IncludeInterop -and (Test-Path (Join-Path $gameRoot "BepInEx\interop"))) {
 Write-Host "[3/5] Staging .NET runtime for BepInEx IL2CPP..."
 Copy-RelDir "dotnet"
 
-Write-Host "[4/5] Staging ShamblesAccess module & Tolk x64 runtime..."
+Write-Host "[4/5] Staging ShamblesAccess module, localizations, docs & Tolk x64 runtime..."
 Copy-RelFile "ShamblesAccess\config.json"
 Copy-RelFile "ShamblesAccess\rules.json"
-Copy-RelFile "ShamblesAccess\strings.json"
+Get-ChildItem -Path $accessDir -Filter "strings*.json" -File | ForEach-Object {
+    Copy-RelFile (Join-Path "ShamblesAccess" $_.Name)
+}
+if (Test-Path (Join-Path $accessDir "Docs")) {
+    Copy-RelDir "ShamblesAccess\Docs"
+}
 Copy-RelFile "ShamblesAccess\Worker\ShamblesAccess.Worker.exe"
 Copy-RelFile "ShamblesAccess\Worker\ShamblesAccess.Worker.exe.config"
 Copy-RelFile "ShamblesAccess\Start_Worker_Console.bat"

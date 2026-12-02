@@ -1502,7 +1502,7 @@ internal sealed class StoryAndExplorationHandler
                 catch { }
                 progPart = maxEv > 0
                     ? GameLocale.FmtMsg("player_event_prog_fmt", new { cur = curEventCount, max = maxEv })
-                    : $"，事件计数 {curEventCount}";
+                    : GameLocale.FmtMsg("player_event_count_fmt", new { count = curEventCount });
             }
 
             return GameLocale.FmtMsg("metric_vitals_explore_fmt", new
@@ -1608,11 +1608,11 @@ internal sealed class StoryAndExplorationHandler
             {
                 var u = UserInfoDao.GetUserInfo();
                 var aParts = new List<string>();
-                if (u.goldBoost > 0f) aParts.Add($"金币加成+{Mathf.RoundToInt(u.goldBoost * 100f)}%");
-                if (u.expBoost > 0f) aParts.Add($"经验加成+{Mathf.RoundToInt(u.expBoost * 100f)}%");
-                if (u.encounterRerollTicket > 0) aParts.Add($"初始重随券{u.encounterRerollTicket}");
+                if (u.goldBoost > 0f) aParts.Add(GameLocale.FmtMsg("metric_assist_gold_fmt", new { pct = Mathf.RoundToInt(u.goldBoost * 100f) }));
+                if (u.expBoost > 0f) aParts.Add(GameLocale.FmtMsg("metric_assist_exp_fmt", new { pct = Mathf.RoundToInt(u.expBoost * 100f) }));
+                if (u.encounterRerollTicket > 0) aParts.Add(GameLocale.FmtMsg("metric_assist_reroll_fmt", new { count = u.encounterRerollTicket }));
                 if (aParts.Count > 0)
-                    assist = GameLocale.FmtMsg("metric_assist_fmt", new { items = string.Join("、", aParts) });
+                    assist = GameLocale.FmtMsg("metric_assist_fmt", new { items = string.Join(GameLocale.ListSeparator, aParts) });
             }
             catch { }
 

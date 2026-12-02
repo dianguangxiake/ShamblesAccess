@@ -179,6 +179,87 @@ internal sealed class BattleHandler
         _navigator.ScheduleRescan(260);
     }
 
+    public void OnBattleCardListUpdated(BattleCardListPopup? popup)
+    {
+        if (popup == null || !popup.gameObject.activeInHierarchy)
+            return;
+        _navigator.ScheduleRescan(140);
+    }
+
+    public void OnBattleHandUpdated()
+    {
+        var bm = BattleManager.Instance;
+        if (bm == null || !bm.gameObject.activeInHierarchy || bm.IsBattleEnd)
+            return;
+        _navigator.ScheduleRescan(280);
+    }
+
+    internal static bool CanReuseBattleSnapshot(IReadOnlyList<FocusEntry> items)
+    {
+        try
+        {
+            var bm = BattleManager.Instance;
+            if (bm == null || !bm.gameObject.activeInHierarchy)
+                return true;
+
+            var listPop = UnityEngine.Object.FindObjectOfType<BattleCardListPopup>();
+            if (listPop != null && listPop.gameObject.activeInHierarchy && FocusNavigator.IsStrictlyVisible(listPop.transform))
+            {
+                int expected = CountPopupCardObjects(listPop);
+                int actual = 0;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (items[i].Kind == FocusKind.InfoCard)
+                        actual++;
+                }
+                return actual == expected;
+            }
+
+            if (bm.IsBattleEnd || bm.CurrentTurn != ENUM_BATTLE_PHASE_TARGET.PLAYER)
+                return true;
+            if (bm.battleEnemyManager != null && bm.battleEnemyManager.isEnemyPlaying)
+                return true;
+            if (HasBlockingBattleInterrupt(bm) || HasAnyBattlePopupOpen())
+                return true;
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (IsBattleOverlayKind(items[i].Kind))
+                    return true;
+            }
+
+            var cardMgr = bm.battleCardManager;
+            if (cardMgr == null || !cardMgr.IsHandEnabled)
+                return true;
+
+            var liveHand = new Dictionary<int, bool>();
+            var ps = bm.battlePlayerObject?.battlePlayerStatus;
+            foreach (var ci in EnumerateActiveHandCards(cardMgr))
+            {
+                Card? card = ci.thisCard;
+                if (card == null) continue;
+                bool usable = ComputeHandCardUsable(ci, card, cardMgr, ps, out _);
+                liveHand[ci.gameObject.GetInstanceID()] = usable;
+            }
+
+            int itemCardCount = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i].Kind != FocusKind.BattleCard)
+                    continue;
+                itemCardCount++;
+                if (!liveHand.TryGetValue(items[i].InstanceId, out bool liveUsable) ||
+                    liveUsable != items[i].IsInteractable)
+                    return false;
+            }
+            return itemCardCount == liveHand.Count;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     public void FilterBattleFocusEntries(List<FocusEntry> topLayer, int maxBoost)
     {
         var bm = BattleManager.Instance;
@@ -822,45 +903,123 @@ internal sealed class BattleHandler
         return true;
     }
 
+    private static bool TryGetLiveCardCost(BattleCardInputSystem ci, Card card, out int liveCost)
+    {
+        liveCost = card.cost;
+        try
+        {
+            var ui = ci.GetComponent<CardObjectUI>() ?? ci.GetComponentInChildren<CardObjectUI>(true);
+            if (ui != null && ui.cardCost != null && !string.IsNullOrWhiteSpace(ui.cardCost.text))
+            {
+                string raw = RichTextCleaner.Clean(ui.cardCost.text);
+                if (int.TryParse(raw, out int parsed) && parsed >= 0)
+                {
+                    liveCost = parsed;
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool ComputeHandCardUsable(
+        BattleCardInputSystem ci,
+        Card card,
+        BattleCardManager cardMgr,
+        BattlePlayerStatus? ps,
+        out bool apEnough)
+    {
+        int effectiveCost = TryGetLiveCardCost(ci, card, out int liveCost) ? liveCost : card.cost;
+        apEnough = ps == null || ps.IsApEnough(effectiveCost);
+        bool scriptUsable;
+        try { scriptUsable = ci.IsUsableCard(); }
+        catch { scriptUsable = false; }
+        return scriptUsable && ci.isUsable && cardMgr.IsHandUsable && apEnough;
+    }
+
+    private static List<BattleCardInputSystem> EnumerateActiveHandCards(BattleCardManager cardMgr, HashSet<int>? coveredGoIds = null)
+    {
+        var result = new List<BattleCardInputSystem>();
+        var seenIds = new HashSet<int>();
+
+        var allHand = cardMgr.AllHand;
+        if (allHand != null)
+        {
+            for (int i = 0; i < allHand.Count; i++)
+            {
+                var go = allHand[i];
+                if (go == null) continue;
+                int id = go.GetInstanceID();
+                coveredGoIds?.Add(id);
+                if (!seenIds.Add(id)) continue;
+
+                var ci = go.GetComponent<BattleCardInputSystem>();
+                if (ci == null || ci.thisCard == null) continue;
+                if (!go.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(go.transform)) continue;
+                result.Add(ci);
+            }
+        }
+
+        // Cover any BattleCardInputSystem scene instances so StandardSelectables never picks up hand children,
+        // and fall back when AllHand itself is unavailable.
+        var sceneCards = UnityEngine.Object.FindObjectsOfType<BattleCardInputSystem>();
+        if (sceneCards != null)
+        {
+            bool useFallback = allHand == null;
+            foreach (var ci in sceneCards)
+            {
+                if (ci == null) continue;
+                int id = ci.gameObject.GetInstanceID();
+                coveredGoIds?.Add(id);
+                if (!useFallback || !seenIds.Add(id) || ci.thisCard == null) continue;
+                if (!ci.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(ci.transform)) continue;
+                result.Add(ci);
+            }
+        }
+
+        return result;
+    }
+
     private void CollectHandCards(BattleManager bm, List<FocusEntry> candidates, HashSet<int> coveredGoIds)
     {
         var cardMgr = bm.battleCardManager;
         if (cardMgr == null || !cardMgr.IsHandEnabled)
             return;
 
-        var cards = UnityEngine.Object.FindObjectsOfType<BattleCardInputSystem>();
-        if (cards == null) return;
-
         var ps = bm.battlePlayerObject?.battlePlayerStatus;
-        var visibleCards = new List<(BattleCardInputSystem Ci, Card Card, bool Usable)>();
-        foreach (var ci in cards)
+        var visibleCards = new List<(BattleCardInputSystem Ci, Card Card, bool Usable, bool ApEnough)>();
+        foreach (var ci in EnumerateActiveHandCards(cardMgr, coveredGoIds))
         {
-            if (ci == null) continue;
-            coveredGoIds.Add(ci.gameObject.GetInstanceID());
-            if (!ci.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(ci.transform))
-                continue;
-            if (!ci.isEnabled || ci.thisCard == null)
-                continue;
+            Card? card = ci.thisCard;
+            if (card == null) continue;
 
-            Card card = ci.thisCard;
-            bool apEnough = ps == null || ps.IsApEnough(card.cost);
-            bool usable = ci.IsUsableCard() && ci.isUsable && cardMgr.IsHandUsable && apEnough;
-
-            // User rule A1: keep hand cards readable when only AP is temporarily insufficient.
-            if (!usable && apEnough)
-                continue;
-
-            visibleCards.Add((ci, card, usable));
+            bool usable = ComputeHandCardUsable(ci, card, cardMgr, ps, out bool apEnough);
+            visibleCards.Add((ci, card, usable, apEnough));
         }
 
         visibleCards.Sort((a, b) => a.Ci.transform.position.x.CompareTo(b.Ci.transform.position.x));
         for (int idx = 0; idx < visibleCards.Count; idx++)
         {
-            var (ci, card, usable) = visibleCards[idx];
+            var (ci, card, usable, apEnough) = visibleCards[idx];
             string cardDesc = DescribeBattleCard(ci, card);
-            string label = usable
-                ? cardDesc
-                : GameLocale.FmtNav("suffix_ap", new { label = cardDesc, tag = GameLocale.Nav("disabled_ap") });
+            string label;
+            string? disabledReason;
+            if (usable)
+            {
+                label = cardDesc;
+                disabledReason = null;
+            }
+            else if (!apEnough)
+            {
+                label = GameLocale.FmtNav("suffix_ap", new { label = cardDesc, tag = GameLocale.Nav("disabled_ap") });
+                disabledReason = GameLocale.Nav("disabled_ap_reason");
+            }
+            else
+            {
+                label = GameLocale.FmtNav("suffix_ap", new { label = cardDesc, tag = GameLocale.Nav("disabled_unusable") });
+                disabledReason = GameLocale.Nav("disabled_card_unusable_reason");
+            }
 
             candidates.Add(FocusNavigator.BuildEntry(
                 ci.gameObject,
@@ -868,7 +1027,7 @@ internal sealed class BattleHandler
                 FocusKind.BattleCard,
                 usable,
                 label,
-                disabledReason: GameLocale.Nav("disabled_ap_reason"),
+                disabledReason: disabledReason,
                 customActivator: _ =>
                 {
                     if (RequiresTarget(ci, card))
@@ -1133,6 +1292,37 @@ internal sealed class BattleHandler
         }
     }
 
+    private static int CountPopupCardObjects(BattleCardListPopup listPop) =>
+        CollectPopupCardObjects(listPop).Count;
+
+    private static List<CardObjectUI> CollectPopupCardObjects(BattleCardListPopup listPop)
+    {
+        var result = new List<CardObjectUI>();
+        var seenIds = new HashSet<int>();
+
+        void ScanRoot(Transform? root)
+        {
+            if (root == null) return;
+            var cardUis = root.GetComponentsInChildren<CardObjectUI>(false);
+            if (cardUis == null) return;
+            foreach (var cui in cardUis)
+            {
+                if (cui == null || !cui.gameObject.activeInHierarchy || cui.cardData == null)
+                    continue;
+                if (cui.GetComponentInParent<CardListPopupCardInfoController>() != null)
+                    continue;
+                if (seenIds.Add(cui.gameObject.GetInstanceID()))
+                    result.Add(cui);
+            }
+        }
+
+        ScanRoot(listPop.transform);
+        if (listPop.cardArrangeArea != null && !listPop.cardArrangeArea.IsChildOf(listPop.transform))
+            ScanRoot(listPop.cardArrangeArea);
+
+        return result;
+    }
+
     private static void CollectBattlePopupInspectables(List<FocusEntry> candidates, HashSet<int> coveredGoIds)
     {
         var eqPop = UnityEngine.Object.FindObjectOfType<BattleEquipmentPopup>();
@@ -1162,25 +1352,18 @@ internal sealed class BattleHandler
         var listPop = UnityEngine.Object.FindObjectOfType<BattleCardListPopup>();
         if (listPop != null && listPop.gameObject.activeInHierarchy && FocusNavigator.IsStrictlyVisible(listPop.transform))
         {
-            var cardUis = listPop.GetComponentsInChildren<CardObjectUI>(false);
-            if (cardUis != null)
+            foreach (var cui in CollectPopupCardObjects(listPop))
             {
-                foreach (var cui in cardUis)
-                {
-                    if (cui == null || !cui.gameObject.activeInHierarchy || !FocusNavigator.IsStrictlyVisible(cui.transform))
-                        continue;
-                    if (cui.cardData == null) continue;
-                    coveredGoIds.Add(cui.gameObject.GetInstanceID());
-                    string desc = FocusNavigator.DescribeCardData(cui.cardData);
-                    candidates.Add(FocusNavigator.BuildEntry(
-                        cui.gameObject,
-                        null,
-                        FocusKind.InfoCard,
-                        true,
-                        desc,
-                        customActivator: e => e.Label,
-                        modalBoostOverride: 3));
-                }
+                coveredGoIds.Add(cui.gameObject.GetInstanceID());
+                string desc = FocusNavigator.DescribeCardData(cui.cardData);
+                candidates.Add(FocusNavigator.BuildEntry(
+                    cui.gameObject,
+                    null,
+                    FocusKind.InfoCard,
+                    true,
+                    desc,
+                    customActivator: e => e.Label,
+                    modalBoostOverride: 3));
             }
         }
 

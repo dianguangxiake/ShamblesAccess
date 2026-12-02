@@ -7,6 +7,9 @@
 /ShamblesAccess/Worker/
 /ShamblesAccess/_ReleaseStage/
 /.repowise/
+/Accessibility-Mod-Template/
+/AGENTS.md
+/REVERSE_NOTES.txt
 
 *.dll
 *.exe
